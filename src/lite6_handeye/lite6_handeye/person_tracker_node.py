@@ -130,7 +130,7 @@ class PersonTrackerNode(Node):
         d('max_wrist_jump_deg', 25.0)      # descarta IK que gire J4 o J6 más (cambio de rama de muñeca)
         d('lost_timeout', 5.0)             # s sin detección antes de volver a WATCH_JOINTS
         d('publish_debug_image', True)
-        d('debug_image_scale', 1.0)        # escala de ~/debug_image (1 = resolución de la cámara); los clics se reescalan
+        d('debug_image_scale', 0.5)        # escala de ~/debug_image (1 = resolución de la cámara); los clics se reescalan
 
         self.P = lambda n: self.get_parameter(n).value  # noqa: E731
         self.base_frame = self.P('robot_base_frame')

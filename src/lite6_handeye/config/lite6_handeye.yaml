@@ -17,7 +17,7 @@ charuco_detector:
     max_reproj_rmse_px: 1.0
     publish_tf: true
     publish_debug_image: true
-    debug_image_scale: 1.0      # ~/debug_image a resolución completa (máquina rápida; bajar si la app web va lenta)
+    debug_image_scale: 0.5      # ~/debug_image a 640x360: 4x menos datos hacia la app web
 
 handeye_auto_calibrator:
   ros__parameters:

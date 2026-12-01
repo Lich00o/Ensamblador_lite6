@@ -45,6 +45,10 @@ from lite6_handeye.image_conv import image_to_numpy, to_bgr  # noqa: E402
 
 NS = '/person_tracker'
 CTRL = 'lite6_traj_controller'
+# Video para monitorear, no para medir: chico y liviano para que no se atrase por WiFi/túnel SSH
+JPEG_Q = int(os.environ.get('WEB_JPEG_Q', '50'))        # calidad JPEG del stream
+MAX_W = int(os.environ.get('WEB_MAX_W', '640'))         # ancho máximo del stream (px); 0 = sin límite
+STREAM_FPS = float(os.environ.get('WEB_FPS', '15'))     # tope de cuadros/s por cliente
 
 
 class Frame:
@@ -70,7 +74,11 @@ class Frame:
             return None, seq_seen
         if self.jpeg is None or self.jpeg[0] != seq:
             raw, enc = image_to_numpy(msg)
-            ok, buf = cv2.imencode('.jpg', to_bgr(raw, enc), [cv2.IMWRITE_JPEG_QUALITY, 75])
+            bgr = to_bgr(raw, enc)
+            if MAX_W and bgr.shape[1] > MAX_W:   # los clics van normalizados: achicar no los afecta
+                bgr = cv2.resize(bgr, (MAX_W, bgr.shape[0] * MAX_W // bgr.shape[1]),
+                                 interpolation=cv2.INTER_AREA)
+            ok, buf = cv2.imencode('.jpg', bgr, [cv2.IMWRITE_JPEG_QUALITY, JPEG_Q])
             self.jpeg = (seq, buf.tobytes())
         return self.jpeg[1], seq
 
@@ -80,7 +88,8 @@ class Bridge(Node):
         super().__init__('tracker_web')
         self.frames = {'debug': Frame(), 'raw': Frame()}
         self.create_subscription(Image, f'{NS}/debug_image', self.frames['debug'].put, qos_profile_sensor_data)
-        self.create_subscription(Image, '/camera/color/image_raw', self.frames['raw'].put, qos_profile_sensor_data)
+        # la cámara cruda (2.7 MB/cuadro) se suscribe recién cuando alguien abre la vista "Cámara"
+        self.raw_sub = None
         self.tracking, self.robot, self.tracks, self.target = None, None, [], None
         self.auto = None                  # auto_select_target del tracker (None = sin noticias)
         self.gallery = []
@@ -226,15 +235,22 @@ def index():
 @app.get('/stream.mjpg')
 async def stream(src: str = 'debug'):
     frame = bridge.frames.get(src, bridge.frames['debug'])
+    if frame is bridge.frames['raw'] and bridge.raw_sub is None:
+        bridge.raw_sub = bridge.create_subscription(Image, '/camera/color/image_raw', frame.put,
+                                                    qos_profile_sensor_data)
+    period = 1.0 / STREAM_FPS if STREAM_FPS > 0 else 0.0
 
     async def gen():
-        seen = -1
+        seen, t_last = -1, 0.0
         while True:
+            wait = t_last + period - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
             jpg, seen2 = await asyncio.to_thread(frame.jpeg_for, seen)
             if jpg is None:
                 await asyncio.sleep(0.02)
                 continue
-            seen = seen2
+            seen, t_last = seen2, time.monotonic()
             yield b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ' + str(len(jpg)).encode() + \
                 b'\r\n\r\n' + jpg + b'\r\n'
     return StreamingResponse(gen(), media_type='multipart/x-mixed-replace; boundary=frame')
