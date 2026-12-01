@@ -8,17 +8,19 @@ source /ws/install/setup.bash
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-42}
 YAML=/home/ubuntu/.ros/lite6_handeye/jtc_streaming.yaml
 C=lite6_traj_controller
-if ros2 param get /$C interpolate_from_desired_state 2>/dev/null | grep -q True; then
+# --no-daemon + spin: recién lanzado, el daemon todavía no descubrió el nodo ("Node not found")
+PGET="ros2 param get --no-daemon --spin-time 5 /$C interpolate_from_desired_state"
+if $PGET 2>/dev/null | grep -q True; then
   echo "$C: interpolate_from_desired_state ya está en True"; exit 0
 fi
-TRK=$(ros2 node list 2>/dev/null | grep -c "^/person_tracker$")
+TRK=$(ros2 node list --no-daemon --spin-time 3 2>/dev/null | grep -c "^/person_tracker$")
 [ "$TRK" -gt 0 ] && ros2 service call /person_tracker/set_tracking std_srvs/srv/SetBool "{data: false}" >/dev/null && sleep 1
 call() { ros2 service call /controller_manager/$1 controller_manager_msgs/srv/$2 "$3" | grep -q "ok=True" || { echo "falló $1"; exit 1; }; }
 call switch_controller SwitchController "{deactivate_controllers: [$C], strictness: 2}"
 call unload_controller UnloadController "{name: $C}"
-ros2 param set /controller_manager $C.params_file "[\"$YAML\"]" >/dev/null
+ros2 param set --no-daemon --spin-time 5 /controller_manager $C.params_file "[\"$YAML\"]" | grep -q successful || { echo "falló param set params_file"; exit 1; }
 call load_controller LoadController "{name: $C}"
 call configure_controller ConfigureController "{name: $C}"
 call switch_controller SwitchController "{activate_controllers: [$C], strictness: 2}"
 [ "$TRK" -gt 0 ] && ros2 service call /person_tracker/set_tracking std_srvs/srv/SetBool "{data: true}" >/dev/null
-echo "$C: interpolate_from_desired_state = $(ros2 param get /$C interpolate_from_desired_state | grep -o 'True\|False')"
+echo "$C: interpolate_from_desired_state = $($PGET | grep -o 'True\|False')"
