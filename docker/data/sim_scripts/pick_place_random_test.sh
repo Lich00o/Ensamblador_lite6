@@ -15,8 +15,17 @@ elif [[ "$1" == *:* ]]; then
 else
   END=0; N=${1:-5}
 fi
+CFG=/ws/src/lite6_handeye/config
 for t in $(seq 1 "$N"); do
   [ "$END" -gt 0 ] && [ "$(date +%s)" -ge "$END" ] && break
+  # si el nodo se cayó, relanzarlo (log en /tmp/pp.log, el anterior queda en /tmp/pp.log.<hora>)
+  if ! pgrep -f "[p]ick_place --ros-args" >/dev/null; then
+    [ -f /tmp/pp.log ] && mv /tmp/pp.log "/tmp/pp.log.$(date +%H%M%S)"
+    echo "== $(date +%T) relanzando pick_place"
+    setsid ros2 run lite6_handeye pick_place --ros-args --params-file $CFG/lite6_handeye.yaml \
+      --params-file $CFG/pick_place_sim.yaml -p rounds:=1 > /tmp/pp.log 2>&1 < /dev/null &
+    sleep 8
+  fi
   # 3 posiciones separadas >= 45 mm, a <= 40 mm del centro de la zona (0.28, 0): los cubos quedan dentro
   read -r -a P < <(python3 - <<'EOF'
 import numpy as np

@@ -366,7 +366,11 @@ class PickPlaceNode(Node):
                 pass
         finally:
             self.busy.release()
-        (self.get_logger().info if resp.success else self.get_logger().error)(resp.message)
+        # una llamada por severidad: rclpy no permite cambiar la severidad en el mismo punto de llamada
+        if resp.success:
+            self.get_logger().info(resp.message)
+        else:
+            self.get_logger().error(resp.message)
         return resp
 
     def _run_on_start(self):
