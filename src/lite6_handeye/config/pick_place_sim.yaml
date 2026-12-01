@@ -1,0 +1,12 @@
+# Overrides del nodo pick_place para la simulación (mundo pick_place.sdf). Pasar DESPUÉS de
+# lite6_handeye.yaml como segundo --params-file: en ROS 2 los -p de la línea de comandos pierden
+# contra la sección "pick_place:" del primer YAML.
+#   ros2 run lite6_handeye pick_place --ros-args \
+#     --params-file .../lite6_handeye.yaml --params-file .../pick_place_sim.yaml
+pick_place:
+  ros__parameters:
+    use_sim_time: true
+    sim_truth: true                   # lee Gazebo solo para medir errores
+    calibration_file: ~/.ros/lite6_handeye/sim_ground_truth.yaml   # X verdadero de la cámara simulada
+    image_topic: /sim_camera/image
+    camera_info_topic: /sim_camera/camera_info
