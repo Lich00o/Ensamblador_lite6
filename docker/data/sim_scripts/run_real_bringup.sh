@@ -23,15 +23,19 @@ pkill -9 -f "[s]tatic_transform_publisher" 2>/dev/null || true
 pkill -9 -f "[r]os2_control_node" 2>/dev/null || true
 pkill -9 -f "[x]arm_driver_node" 2>/dev/null || true
 pkill -9 -f "[j]oint_state_publisher" 2>/dev/null || true
+pkill -9 -f "[s]witch_controller" 2>/dev/null || true   # jtc_streaming.sh colgado de una corrida anterior
 sleep 2
 
 echo "=== Lanzando bringup.launch.py con Lite 6 real (192.168.1.153) + Cámara Orbbec ==="
 # DETECTOR=true activa charuco_detector (solo para calibrar: consume ~1 núcleo).
+# RVIZ=true abre RViz; requiere display X accesible desde el contenedor. Sin display, rviz2
+# muere y el launch de xArm baja todo el bringup con él.
 # setsid: sesión propia, así un Ctrl+C en la terminal del tracker no mata el bringup
 nohup setsid ros2 launch lite6_handeye bringup.launch.py \
     robot_ip:=192.168.1.153 \
     camera:=orbbec \
     start_detector:=${DETECTOR:-false} \
+    rviz:=${RVIZ:-false} \
     calibration_file:=/home/ubuntu/.ros/lite6_handeye/lite6_zed_calib.yaml \
     > /tmp/real_bringup.log 2>&1 &
 

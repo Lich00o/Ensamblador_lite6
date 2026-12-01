@@ -35,6 +35,7 @@ def _setup(context):
 
     robot_args = {
         'dof': '6', 'robot_type': 'lite', 'hw_ns': 'ufactory', 'no_gui_ctrl': 'false',
+        'show_rviz': g('rviz'),
         # Volumen del soporte + cámara como colisión en link_eef
         'add_other_geometry': 'true', 'geometry_type': 'box',
         'geometry_height': g('tool_height'), 'geometry_length': g('tool_length'),
@@ -101,6 +102,8 @@ def generate_launch_description():
         DeclareLaunchArgument('zed_camera_model', default_value='zed2i'),
         DeclareLaunchArgument('orbbec_launch', default_value='gemini_330_series.launch.py'),
         DeclareLaunchArgument('start_detector', default_value='true'),
+        DeclareLaunchArgument('rviz', default_value='true',
+                              description='RViz de MoveIt (sin display X, rviz2 muere y baja el launch)'),
         DeclareLaunchArgument('calibration_file', default_value=''),
         DeclareLaunchArgument('params_file',
                               default_value=os.path.join(share, 'config', 'lite6_handeye.yaml')),
