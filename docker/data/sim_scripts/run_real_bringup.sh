@@ -27,6 +27,9 @@ pkill -9 -f "[s]witch_controller" 2>/dev/null || true   # jtc_streaming.sh colga
 # el daemon de ros2 guarda los nodos recién matados: "ros2 param get" respondería "Node not found"
 ros2 daemon stop >/dev/null 2>&1 || true
 sleep 2
+# pkill -9 deja puertos y segmentos de memoria compartida de Fast DDS en /dev/shm (con --ipc host es
+# el del host y sobrevive al contenedor): el discovery de los nodos nuevos se vuelve lento o falla
+fastdds shm clean >/dev/null 2>&1 || true
 
 echo "=== Lanzando bringup.launch.py con Lite 6 real (192.168.1.153) + Cámara Orbbec ==="
 # DETECTOR=true activa charuco_detector (solo para calibrar: consume ~1 núcleo).
