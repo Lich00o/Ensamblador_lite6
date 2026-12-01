@@ -24,6 +24,8 @@ pkill -9 -f "[r]os2_control_node" 2>/dev/null || true
 pkill -9 -f "[x]arm_driver_node" 2>/dev/null || true
 pkill -9 -f "[j]oint_state_publisher" 2>/dev/null || true
 pkill -9 -f "[s]witch_controller" 2>/dev/null || true   # jtc_streaming.sh colgado de una corrida anterior
+# el daemon de ros2 guarda los nodos recién matados: "ros2 param get" respondería "Node not found"
+ros2 daemon stop >/dev/null 2>&1 || true
 sleep 2
 
 echo "=== Lanzando bringup.launch.py con Lite 6 real (192.168.1.153) + Cámara Orbbec ==="
