@@ -81,8 +81,8 @@ person_tracker:
     cam_radius_range_m: [0.24, 0.34]  # radio xy permitido de la cámara (pt_real.sh lo centra en su pose)
     cam_z_range_m: [0.28, 0.46]       # altura permitida de la cámara
     control_period: 0.08
-    max_joint_vel_rad_s: 1.80   # pt_real.sh lo baja (1.0 por defecto)
-    max_joint_acc_rad_s2: 0.8   # suavizado Ruckig: aceleración máx. por articulación (menos excitación de la muñeca)
+    max_joint_vel_rad_s: 1.80   # pt_real.sh lo baja (1.5 por defecto)
+    max_joint_acc_rad_s2: 1.5   # suavizado Ruckig: aceleración máx. por articulación (0.8 = menos excitación de la muñeca)
     max_joint_jerk_rad_s3: 8.0  # suavizado Ruckig: jerk máx. (menor = más suave)
     smooth_motion: true         # referencia continua a stream_rate_hz (false = un punto por meta)
     stream_rate_hz: 50.0
