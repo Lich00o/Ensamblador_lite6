@@ -104,13 +104,13 @@ class PersonTrackerNode(Node):
         d('auto_switch_ratio', 1.3)        # cambia de ID solo si el otro tiene caja N veces mayor (histéresis)
         d('track_high_thresh', 0.5)        # ByteTrack: detección 'alta' (1.ª asociación)
         d('track_low_thresh', 0.15)        # ByteTrack: detección 'baja' (2.ª asociación, oclusiones)
-        d('max_people', 3)                 # máx. personas por cuadro (las de mayor puntaje): limita ReID y tracks
+        d('max_people', 6)                 # máx. personas por cuadro (las de mayor puntaje): limita ReID y tracks
         d('track_buffer_s', 3.0)           # ByteTrack: tiempo que un ID perdido se conserva
         d('camera_fps', 30.0)              # cuadros/s de la cámara (convierte track_buffer_s a cuadros)
         d('reid_enabled', True)            # galería de IDs: quien sale de cuadro vuelve con su ID (ropa)
         d('reid_buffer_s', 120.0)          # cuánto recuerda la galería un ID expirado
         d('reid_model', '')                # ReID ONNX (OSNet-AIN); '' = histograma de color (poco fiable)
-        d('reid_every', 3)                 # embeddings ReID cada N cuadros (el descriptor del track es un promedio)
+        d('reid_every', 1)                 # embeddings ReID cada N cuadros (el descriptor del track es un promedio)
         d('reid_thresh', 0.6)              # similitud mínima (coseno con reid_model; Bhattacharyya sin él)
         d('tracker_cmc', True)             # compensar el giro de la cámara (cinemática) en el tracker
         d('move_to_watch_on_start', True)
@@ -130,7 +130,7 @@ class PersonTrackerNode(Node):
         d('max_wrist_jump_deg', 25.0)      # descarta IK que gire J4 o J6 más (cambio de rama de muñeca)
         d('lost_timeout', 5.0)             # s sin detección antes de volver a WATCH_JOINTS
         d('publish_debug_image', True)
-        d('debug_image_scale', 0.5)        # escala de ~/debug_image (1 = resolución de la cámara); los clics se reescalan
+        d('debug_image_scale', 1.0)        # escala de ~/debug_image (1 = resolución de la cámara); los clics se reescalan
 
         self.P = lambda n: self.get_parameter(n).value  # noqa: E731
         self.base_frame = self.P('robot_base_frame')
