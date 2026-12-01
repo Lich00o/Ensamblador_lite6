@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from lite6_handeye import charuco, handeye_solver, person_tracker, pose_sampler, sim_vacuum
+from lite6_handeye import charuco, handeye_solver, person_tracker, pick_place, pose_sampler, sim_vacuum
 from lite6_handeye.transforms import T_from_xyz_rpy, inv_T, make_T, rotation_angle
 
 
@@ -458,3 +458,31 @@ def test_sim_vacuum_urdf_snippet_is_valid_xml():
     assert plugins[0].find('attach_topic').text == '/suction/cube_1/attach'
     tcp = root.find("joint[@name='suction_tcp_joint']/origin").get('xyz')
     assert np.isclose(float(tcp.split()[2]) + sim_vacuum.DISC_M, sim_vacuum.TCP_OFFSET_M)
+
+
+def test_pick_place_yaw_aligns_piece_to_target():
+    # pieza a 20° tomada con la herramienta a 0°: para dejarla a 0° la herramienta va a -20° (mód 90°)
+    yaw = pick_place.place_yaw(np.radians(20), 0.0, 0.0, ref_yaw=0.0)
+    assert np.isclose(np.degrees(yaw), -20.0)
+    # de las equivalentes elige la más cercana a la muñeca natural del destino (90°)
+    yaw = pick_place.place_yaw(np.radians(20), 0.0, 0.0, ref_yaw=np.pi / 2)
+    assert np.isclose(np.degrees(yaw), 70.0)
+    assert np.isclose(np.degrees(pick_place.yaw_error(np.radians(91), 0.0)), 1.0)
+
+
+def test_pick_place_slots():
+    s = pick_place.stack_slot([0.0, 0.28], 2, 0.03)
+    assert np.allclose(s, [0.0, 0.28, 0.075])
+    row = pick_place.row_slots([0.28, 0.0], 3, 0.03, gap=0.01)
+    assert np.allclose([r[1] for r in row], [-0.04, 0.0, 0.04]) and all(np.isclose(r[2], 0.015) for r in row)
+
+
+def test_pick_place_vertical_line_is_reachable_and_straight():
+    tcp = sim_vacuum.TCP_OFFSET_M
+    seed = np.radians([0, 10, 60, 0, 50, 0])
+    q0 = pick_place.solve([0.28, 0.0, 0.10], 0.0, seed, tcp)
+    qs = pick_place.line([0.28, 0.0, 0.10], [0.28, 0.0, 0.03], 0.0, q0, tcp)
+    pts = np.array([pick_place.tcp_xyz(q, tcp) for q in qs])
+    assert np.allclose(pts[:, :2], [0.28, 0.0], atol=5e-4) and np.isclose(pts[-1, 2], 0.03, atol=5e-4)
+    with pytest.raises(pick_place.PlanError):
+        pick_place.solve([0.60, 0.0, 0.03], 0.0, seed, tcp)          # fuera de alcance
