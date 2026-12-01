@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from lite6_handeye import charuco, handeye_solver, person_tracker, pose_sampler
+from lite6_handeye import charuco, handeye_solver, person_tracker, pose_sampler, sim_vacuum
 from lite6_handeye.transforms import T_from_xyz_rpy, inv_T, make_T, rotation_angle
 
 
@@ -439,3 +439,22 @@ def test_bytetrack_camera_motion_compensation():
             bt.apply_homography(H)
         vis = [t for t in bt.update([moved]) if t.visible]
         assert (vis[0].id == tid) == cmc            # sin compensación: ID nuevo; con: el mismo
+
+
+def test_sim_vacuum_contact_only_on_top_face():
+    pieces = {'a': (0.28, 0.0, 0.015), 'b': (0.32, 0.0, 0.015)}
+    top = 0.030
+    assert sim_vacuum.piece_in_contact((0.281, 0.002, top + 0.002), pieces, 0.03) == 'a'
+    assert sim_vacuum.piece_in_contact((0.281, 0.0, top + 0.02), pieces, 0.03) is None  # 2 cm arriba
+    assert sim_vacuum.piece_in_contact((0.300, 0.0, top), pieces, 0.03) is None         # entre piezas
+    assert sim_vacuum.piece_in_contact((0.318, 0.0, top - 0.004), pieces, 0.03) == 'b'
+
+
+def test_sim_vacuum_urdf_snippet_is_valid_xml():
+    s = sim_vacuum.urdf_snippet('file:///m.dae', ['cube_1', 'cube_2'])
+    root = ET.fromstring(f'<robot name="r">{s}</robot>')
+    plugins = root.findall('gazebo/plugin')
+    assert [p.find('child_model').text for p in plugins] == ['cube_1', 'cube_2']
+    assert plugins[0].find('attach_topic').text == '/suction/cube_1/attach'
+    tcp = root.find("joint[@name='suction_tcp_joint']/origin").get('xyz')
+    assert np.isclose(float(tcp.split()[2]) + sim_vacuum.DISC_M, sim_vacuum.TCP_OFFSET_M)

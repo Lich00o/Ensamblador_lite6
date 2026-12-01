@@ -24,7 +24,7 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-from lite6_handeye import calib_io, sim_camera, usd_person
+from lite6_handeye import calib_io, sim_camera, sim_vacuum, usd_person
 from lite6_handeye.launch_utils import node_params
 from lite6_handeye.presets import CAMERAS
 
@@ -75,10 +75,19 @@ def _setup(context):
         # control de posición: el robot no siente la gravedad (en pick_place.sdf sí las piezas)
         + ''.join(f'<gazebo reference="{ln}"><gravity>false</gravity></gazebo>'
                   for ln in ('link_base', 'link1', 'link2', 'link3', 'link4', 'link5', 'link6')))
+    # Ventosa simulada (pick & place): por defecto solo con los mundos pick_place*
+    world_name = os.path.splitext(g('world'))[0]
+    vacuum = g('vacuum') == 'true' or (g('vacuum') == 'auto' and world_name.startswith('pick_place'))
+    pieces = [p for p in g('pieces').split(',') if p] if vacuum else []
+    if vacuum:
+        desc = sim_camera.inject(desc, sim_vacuum.urdf_snippet('file://' + os.path.join(
+            get_package_share_directory('xarm_description'),
+            'meshes', 'vacuum_gripper', 'lite', 'visual', 'vacuum_gripper_lite.dae'), pieces))
     moveit_config.robot_description['robot_description'] = desc
     srdf = moveit_config.robot_description_semantic['robot_description_semantic']
     moveit_config.robot_description_semantic['robot_description_semantic'] = sim_camera.inject(
-        srdf, sim_camera.srdf_disable(['link6', 'other_geometry_link']))
+        srdf, sim_camera.srdf_disable(['link6', 'other_geometry_link'])
+        + (sim_vacuum.srdf_snippet() if vacuum else ''))
     moveit_config_dump = yaml.dump(moveit_config.to_dict())
 
     # --- Importación automática de persona en formato OpenUSD (.usd/.usda/.usdc/.usdz)
@@ -131,7 +140,14 @@ def _setup(context):
                              '/sim_camera/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo',
                              '/sim_depth/points@sensor_msgs/msg/PointCloud2[gz.msgs.PointCloudPacked',
                              *[f'/person_target/{j}@std_msgs/msg/Float64]gz.msgs.Double'
-                               for j in person_joints]])
+                               for j in person_joints],
+                             *([f'/world/{world_name}/dynamic_pose/info@tf2_msgs/msg/TFMessage[gz.msgs.Pose_V']
+                               if vacuum else []),
+                             *[f'{t}@std_msgs/msg/Empty]gz.msgs.Empty'
+                               for p in pieces for t in sim_vacuum.topics(p)[:2]]])
+    vacuum_node = Node(package='lite6_handeye', executable='sim_vacuum', name='sim_vacuum', output='screen',
+                       parameters=[{'use_sim_time': True, 'pieces': pieces,
+                                    'pose_topic': f'/world/{world_name}/dynamic_pose/info'}])
 
     spawners = [Node(package='controller_manager', executable='spawner', output='screen',
                      arguments=[c, '--controller-manager', '/controller_manager'])
@@ -167,7 +183,7 @@ def _setup(context):
     return [
         SetEnvironmentVariable('GZ_SIM_RESOURCE_PATH', os.pathsep.join(filter(None, [
             os.path.join(share, 'sim', 'models'), os.environ.get('GZ_SIM_RESOURCE_PATH', '')]))),
-        gazebo, rsp, spawn, bridge, cam_tf, detector, moveit,
+        gazebo, rsp, spawn, bridge, cam_tf, detector, moveit, *([vacuum_node] if vacuum else []),
         RegisterEventHandler(OnProcessExit(target_action=spawn, on_exit=[spawners[0]])),
         RegisterEventHandler(OnProcessExit(target_action=spawners[0], on_exit=[spawners[1]])),
         RegisterEventHandler(OnProcessExit(target_action=spawners[1], on_exit=[go_ready])),
@@ -180,6 +196,10 @@ def generate_launch_description():
         DeclareLaunchArgument('gui', default_value='true', description='GUI de Gazebo'),
         DeclareLaunchArgument('rviz', default_value='true'),
         DeclareLaunchArgument('world', default_value='handeye_table.sdf'),
+        DeclareLaunchArgument('vacuum', default_value='auto',
+                              description='Ventosa simulada: true | false | auto (solo mundos pick_place*)'),
+        DeclareLaunchArgument('pieces', default_value='cube_1,cube_2,cube_3',
+                              description='Modelos del mundo que la ventosa puede agarrar'),
         DeclareLaunchArgument('params_file',
                               default_value=os.path.join(share, 'config', 'lite6_handeye.yaml')),
         # Error de montaje respecto del CAD (x y z [m] roll pitch yaw [rad]) -> X verdadero

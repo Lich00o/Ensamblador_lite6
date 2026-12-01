@@ -47,6 +47,7 @@ setup(
             'auto_calibrator = lite6_handeye.auto_calibrator_node:main',
             'person_tracker = lite6_handeye.person_tracker_node:main',
             'orbbec_uvc = lite6_handeye.orbbec_uvc_node:main',
+            'sim_vacuum = lite6_handeye.sim_vacuum_node:main',
             'import_person_usd = lite6_handeye.usd_person:main',
             'generate_board = lite6_handeye.cli:generate_board',
             'solve_offline = lite6_handeye.cli:solve_offline',
