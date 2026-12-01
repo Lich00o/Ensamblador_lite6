@@ -108,3 +108,19 @@ person_tracker:
     max_wrist_jump_deg: 25.0    # descarta IK que gire J4 o J6 más (cambio de rama de muñeca)
     lost_timeout: 5.0
     publish_debug_image: true
+
+# Mesa de trabajo 80 x 80 cm con el Lite 6 en el centro (marco workbench = link_base por ahora;
+# en el robot real lo fijará un ChArUco). +X = lado de la persona. Mundo de simulación:
+# sim/worlds/pick_place.sdf (mismas zonas). Alcance con la ventosa vertical: radio 0.10-0.425 m.
+pick_place:
+  ros__parameters:
+    table.size: [0.80, 0.80]
+    table.z: 0.0                      # superficie de la mesa en link_base
+    tcp_offset_m: 0.071               # link_eef -> punta de la ventosa (disco 10 mm + ventosa Lite 61 mm)
+    zone.pick.center: [0.28, 0.0]     # recogida (verde): la persona deja la pieza
+    zone.pick.size: [0.12, 0.12]
+    zone.assembly.center: [0.0, 0.28] # armado (azul)
+    zone.assembly.size: [0.12, 0.12]
+    zone.discard.center: [0.0, -0.28] # descarte (rojo)
+    zone.discard.size: [0.10, 0.10]
+    piece.size: 0.030                 # cubos de prueba de 30 mm

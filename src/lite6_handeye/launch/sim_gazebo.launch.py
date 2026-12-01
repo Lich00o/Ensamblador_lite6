@@ -71,7 +71,10 @@ def _setup(context):
         moveit_config.robot_description['robot_description'],
         sim_camera.body_snippet('file://' + os.path.join(meshes, 'orbbec_astra_pro_plus.stl'))
         + sim_camera.urdf_snippet(T_eef_link, topic='sim_camera', optical_frame=cam['optical_frame'],
-                                  **spec))
+                                  **spec)
+        # control de posición: el robot no siente la gravedad (en pick_place.sdf sí las piezas)
+        + ''.join(f'<gazebo reference="{ln}"><gravity>false</gravity></gazebo>'
+                  for ln in ('link_base', 'link1', 'link2', 'link3', 'link4', 'link5', 'link6')))
     moveit_config.robot_description['robot_description'] = desc
     srdf = moveit_config.robot_description_semantic['robot_description_semantic']
     moveit_config.robot_description_semantic['robot_description_semantic'] = sim_camera.inject(
