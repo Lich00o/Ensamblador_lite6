@@ -40,8 +40,9 @@ nohup setsid ros2 launch lite6_handeye bringup.launch.py \
     > /tmp/real_bringup.log 2>&1 &
 
 for i in $(seq 1 30); do
-    # lo imprime move_group (con o sin RViz)
-    if grep -q "You can start planning now" /tmp/real_bringup.log 2>/dev/null; then
+    # move_group listo (con o sin RViz) y el controlador activo: jtc_streaming.sh lo recarga
+    if grep -q "You can start planning now" /tmp/real_bringup.log 2>/dev/null &&
+       grep -q "Configured and activated lite6_traj_controller" /tmp/real_bringup.log 2>/dev/null; then
         break
     fi
     sleep 1
