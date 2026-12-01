@@ -47,6 +47,7 @@ from xarm_msgs.srv import GetInt16, VacuumGripperCtrl
 from lite6_handeye import calib_io, piece_detector, sim_vacuum
 from lite6_handeye import pick_place as pp
 from lite6_handeye.image_conv import image_to_numpy, to_bgr
+from lite6_handeye.transforms import T_from_xyz_rpy
 
 JOINTS = [f'joint{i}' for i in range(1, 7)]
 
@@ -72,6 +73,10 @@ class PickPlaceNode(Node):
         d('image_topic', '/camera/color/image_raw')
         d('camera_info_topic', '/camera/color/camera_info')
         d('observe_height_m', 0.25)       # centro óptico sobre la mesa al mirar una zona
+        d('refine_observe', False)        # antes de agarrar, mirar de nuevo con la cámara sobre la pieza
+        d('refine_height_m', 0.15)        # altura de esa segunda mirada (más cerca: menos efecto del error angular)
+        d('calib_perturb', [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])  # solo experimentos: error agregado a la
+        #                                   calibración [x y z (m) roll pitch yaw (°)], como el del robot real
         d('detect_thr', 30.0)             # distancia Lab mínima al fondo para segmentar
         d('approach_m', 0.05)             # altura de aproximación sobre la cara superior
         d('clearance_m', 0.04)            # margen del traslado por arriba de la pieza más alta
@@ -95,7 +100,7 @@ class PickPlaceNode(Node):
                 self.create_subscription(PoseStamped, sim_vacuum.pose_topic(p),
                                          lambda m, p=p: self._on_truth(p, m), 10, callback_group=cb)
         if self.vision:
-            self.X = calib_io.tf_dict_to_T(
+            self.X_file = calib_io.tf_dict_to_T(
                 calib_io.load_result(os.path.expanduser(P('calibration_file')))['eef_to_optical'])
             self.create_subscription(Image, P('image_topic'), lambda m: setattr(self, 'img', m), 1,
                                      callback_group=cb)
@@ -201,10 +206,10 @@ class PickPlaceNode(Node):
         self.move_joint(q)
 
     # ------------------------------------------------------------------ visión
-    def observe(self, center, size):
+    def observe(self, center, size, height=None):
         """Mira la zona desde arriba y devuelve los cubos detectados [(xyz, yaw)]."""
-        T_eef = piece_detector.observe_eef_pose(center, float(self.P('observe_height_m')), self.X,
-                                                self.table_z)
+        height = float(self.P('observe_height_m')) if height is None else height
+        T_eef = piece_detector.observe_eef_pose(center, height, self.X, self.table_z)
         up = self.tcp_now()
         z_tr = self.travel_z()
         if self._tool_vertical() and up[2] < z_tr:
@@ -231,6 +236,15 @@ class PickPlaceNode(Node):
         z = self.table_z + self.size / 2.0
         return [(np.array([d['x'], d['y'], z]), d['yaw']) for d in dets]
 
+    def refine(self, src, src_yaw):
+        """Segunda mirada con la cámara sobre la pieza, más cerca; devuelve la pose refinada (o la
+        original si no la encuentra)."""
+        dets = self.observe(src[:2], [0.06, 0.06], float(self.P('refine_height_m')))
+        if not dets:
+            self.get_logger().warn(f'refinado: pieza no encontrada en {np.round(src[:2], 4)}')
+            return src, src_yaw
+        return min(dets, key=lambda d: np.hypot(*(d[0][:2] - src[:2])))
+
     def match_truth(self, xyz):
         """Pieza de Gazebo más cercana a xyz (solo para medir en sim)."""
         if not self.truth:
@@ -238,9 +252,12 @@ class PickPlaceNode(Node):
         return min(self.truth, key=lambda p: np.linalg.norm(self.truth[p][0][:2] - xyz[:2]))
 
     # ------------------------------------------------------------------ transferencia
-    def transfer(self, src, src_yaw, dst_xyz, dst_yaw, name=None):
+    def transfer(self, src, src_yaw, dst_xyz, dst_yaw, name=None, refine=False):
         """Lleva la pieza con centro src (yaw src_yaw) a dst_xyz con yaw dst_yaw. name: pieza de Gazebo
         para medir el error (sim). Devuelve el error medido (si hay verdad) y la pose comandada."""
+        t_start = time.monotonic()
+        if self.vision and refine:
+            src, src_yaw = self.refine(src, src_yaw)
         top = src[2] + self.size / 2.0
         ap = float(self.P('approach_m'))
         yaw_p = pp.wrap(np.arctan2(src[1], src[0]))           # herramienta mirando "hacia afuera"
@@ -249,6 +266,8 @@ class PickPlaceNode(Node):
         for attempt in (1, 2):
             self.move_line([src[0], src[1], z_tr], [src[0], src[1], top + ap], yaw_p)
             self.move_line([src[0], src[1], top + ap], [src[0], src[1], top], yaw_p)
+            if name in self.truth:
+                self.grasp_truth = self.truth[name][0].copy()   # dónde estaba de verdad al agarrarla
             self.vacuum(True)
             self.move_line([src[0], src[1], top], [src[0], src[1], z_tr], yaw_p)
             if self._grasp_ok(name, src):
@@ -266,8 +285,9 @@ class PickPlaceNode(Node):
         self.move_line([dst_xyz[0], dst_xyz[1], place + ap], [dst_xyz[0], dst_xyz[1], place], yaw_d)
         self.vacuum(False)
         self.move_line([dst_xyz[0], dst_xyz[1], place], [dst_xyz[0], dst_xyz[1], place + ap], yaw_d)
-        res = {'piece': name or '?'}
+        res = {'piece': name or '?', 'time_s': time.monotonic() - t_start}
         if name in self.truth:
+            res['grasp_err_mm'] = 1000 * float(np.hypot(*(self.grasp_truth[:2] - src[:2])))
             time.sleep(0.5)
             got, got_yaw = self.truth[name]
             res.update({'xy_mm': 1000 * float(np.hypot(*(got[:2] - dst_xyz[:2]))),
@@ -289,6 +309,9 @@ class PickPlaceNode(Node):
         self.size = float(self.P('piece.size'))
         self.table_z = float(self.P('table.z'))
         self.tower = []
+        if self.vision:
+            e = [float(v) for v in self.P('calib_perturb')]
+            self.X = self.X_file @ T_from_xyz_rpy(e[:3], np.radians(e[3:]))
         pieces = list(self.P('pieces'))
         t0 = time.monotonic()
         while self.q is None and time.monotonic() - t0 < 10:
@@ -323,7 +346,7 @@ class PickPlaceNode(Node):
             srcs.sort(key=lambda s: np.hypot(*s[0][:2]))
             for xyz, yaw, name in srcs:
                 slot = pp.stack_slot(asm, len(self.tower), self.size, self.table_z)
-                res = self.transfer(xyz, yaw, slot, 0.0, name)
+                res = self.transfer(xyz, yaw, slot, 0.0, name, refine=bool(self.P('refine_observe')))
                 self.tower.append((slot, name))
                 self._report(r, 'apilar', res, results)
             # B) torre -> fila en recogida (de arriba hacia abajo), desde las posiciones comandadas
