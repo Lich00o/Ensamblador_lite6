@@ -66,7 +66,7 @@ class OrbbecUvcNode(Node):
         if self.cap is not None:
             self.get_logger().info(f'Orbbec UVC abierto directamente en {self.dev} ({self.width}x{self.height})')
             # read() bloquea hasta el próximo cuadro: hilo propio en vez de timer (un timer a la misma
-            # frecuencia se desfasa de la cámara y deja cuadros viejos en el buffer del driver)
+            # frecuencia se desfasa de la cámara y va dejando cuadros viejos en los buffers del driver)
             self._thread = threading.Thread(target=self._capture_loop, daemon=True)
             self._thread.start()
         else:
@@ -84,7 +84,9 @@ class OrbbecUvcNode(Node):
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
         cap.set(cv2.CAP_PROP_FPS, self.fps)
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)   # siempre el cuadro más nuevo
+        # buffers del driver por defecto: con 1 solo, mientras se publica un cuadro la cámara no tiene
+        # dónde escribir el siguiente y lo descarta (20 fps en vez de 30). El hilo lee en continuo,
+        # así que no se acumulan cuadros viejos.
         return cap
 
     def _capture_loop(self):
