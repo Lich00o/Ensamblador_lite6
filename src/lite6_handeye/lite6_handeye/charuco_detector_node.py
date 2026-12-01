@@ -28,6 +28,7 @@ class CharucoDetectorNode(Node):
         p('board.dictionary', 'DICT_4X4_50')
         p('image_topic', '/zed/zed_node/rgb/color/rect/image')
         p('camera_info_topic', '/zed/zed_node/rgb/color/rect/camera_info')
+        p('image_reliable', True)   # QoS reliable para la imagen; false si la fuente publica best effort
         p('board_frame', 'charuco_board')
         p('publish_tf', True)
         p('publish_debug_image', True)
@@ -51,7 +52,9 @@ class CharucoDetectorNode(Node):
         self.debug_pub = (self.create_publisher(Image, '~/debug_image', 1)
                           if g('publish_debug_image') else None)
         self.create_subscription(CameraInfo, g('camera_info_topic'), self._on_info, 10)
-        self.create_subscription(Image, g('image_topic'), self._on_image, qos_profile_sensor_data)
+        # reliable: en best effort se pierden cuadros enteros de imágenes grandes (fragmentos UDP)
+        self.create_subscription(Image, g('image_topic'), self._on_image,
+                                 10 if g('image_reliable') else qos_profile_sensor_data)
         self.get_logger().info(
             f'ChArUco {self.cfg.squares_x}x{self.cfg.squares_y} sq={self.cfg.square_length} '
             f'mk={self.cfg.marker_length} {self.cfg.dictionary}; imagen: {g("image_topic")}')

@@ -58,7 +58,7 @@ class Rec(Node):
         self.out = out
         os.makedirs(f'{out}/img', exist_ok=True)
         self.js_t, self.js_q, self.info, self.n_img = [], [], None, 0
-        self.create_subscription(Image, '/camera/color/image_raw', self.on_img, qos_profile_sensor_data)
+        self.create_subscription(Image, '/camera/color/image_raw', self.on_img, 10)  # reliable: best effort pierde cuadros grandes
         self.create_subscription(JointState, '/ufactory/joint_states', self.on_js, 200)
         self.create_subscription(CameraInfo, '/camera/color/camera_info', self.on_info, qos_profile_sensor_data)
 

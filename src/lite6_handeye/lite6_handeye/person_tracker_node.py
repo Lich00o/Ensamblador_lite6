@@ -44,7 +44,7 @@ from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallb
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image, JointState
 from std_msgs.msg import Bool, Int32, String
@@ -71,6 +71,7 @@ class PersonTrackerNode(Node):
         d = self.declare_parameter
         d('image_topic', '/sim_camera/image')
         d('camera_info_topic', '/sim_camera/camera_info')
+        d('image_reliable', True)          # QoS reliable para la imagen; false si la fuente publica best effort
         d('joint_states_topic', '/joint_states')  # robot real: /ufactory/joint_states (150 Hz; /joint_states va a 10 Hz)
         d('image_latency_s', 0.03)         # captura -> stamp de la imagen; la pose de la cámara se toma en ese instante
         d('robot_states_topic', '/ufactory/robot_states')  # '' = no verificar (Gazebo)
@@ -211,10 +212,12 @@ class PersonTrackerNode(Node):
         self.create_subscription(
             JointState, self.P('joint_states_topic'), self._on_js, 50, callback_group=cb)
         # grupo propio: un cuadro a la vez (sin carreras en el tracker ni hilos peleando el GIL);
-        # profundidad 1: siempre el cuadro más nuevo, los atrasados se descartan
+        # profundidad 1: siempre el cuadro más nuevo, los atrasados se descartan.
+        # reliable: una imagen de 2.7 MB viaja en cientos de fragmentos UDP y en best effort basta perder
+        # uno para descartar el cuadro (llegaban 7-19 de 30 Hz); en la misma máquina se retransmiten.
+        rel = ReliabilityPolicy.RELIABLE if self.P('image_reliable') else ReliabilityPolicy.BEST_EFFORT
         self.create_subscription(
-            Image, self.P('image_topic'), self._on_image,
-            QoSProfile(depth=1, reliability=qos_profile_sensor_data.reliability),
+            Image, self.P('image_topic'), self._on_image, QoSProfile(depth=1, reliability=rel),
             callback_group=MutuallyExclusiveCallbackGroup())
         self.n_frames = 0
         if self.P('robot_states_topic') and RobotMsg is not None:

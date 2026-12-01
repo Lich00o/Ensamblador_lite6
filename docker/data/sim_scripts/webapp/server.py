@@ -30,7 +30,7 @@ from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rcl_interfaces.srv import SetParameters
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, Int32, String
 from std_srvs.srv import SetBool, Trigger
@@ -87,7 +87,8 @@ class Bridge(Node):
     def __init__(self):
         super().__init__('tracker_web')
         self.frames = {'debug': Frame(), 'raw': Frame()}
-        self.create_subscription(Image, f'{NS}/debug_image', self.frames['debug'].put, qos_profile_sensor_data)
+        # reliable, depth 1: en best effort las imágenes grandes pierden cuadros enteros (fragmentos UDP)
+        self.create_subscription(Image, f'{NS}/debug_image', self.frames['debug'].put, 1)
         # la cámara cruda (2.7 MB/cuadro) se suscribe recién cuando alguien abre la vista "Cámara"
         self.raw_sub = None
         self.tracking, self.robot, self.tracks, self.target = None, None, [], None
@@ -236,8 +237,7 @@ def index():
 async def stream(src: str = 'debug'):
     frame = bridge.frames.get(src, bridge.frames['debug'])
     if frame is bridge.frames['raw'] and bridge.raw_sub is None:
-        bridge.raw_sub = bridge.create_subscription(Image, '/camera/color/image_raw', frame.put,
-                                                    qos_profile_sensor_data)
+        bridge.raw_sub = bridge.create_subscription(Image, '/camera/color/image_raw', frame.put, 1)
     period = 1.0 / STREAM_FPS if STREAM_FPS > 0 else 0.0
 
     async def gen():
