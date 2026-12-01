@@ -40,7 +40,8 @@ nohup setsid ros2 launch lite6_handeye bringup.launch.py \
     > /tmp/real_bringup.log 2>&1 &
 
 for i in $(seq 1 30); do
-    if grep -q "Ready to take commands for planning group lite6" /tmp/real_bringup.log 2>/dev/null; then
+    # lo imprime move_group (con o sin RViz)
+    if grep -q "You can start planning now" /tmp/real_bringup.log 2>/dev/null; then
         break
     fi
     sleep 1
