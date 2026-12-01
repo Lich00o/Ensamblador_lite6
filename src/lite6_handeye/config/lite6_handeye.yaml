@@ -90,8 +90,8 @@ person_tracker:
     image_latency_s: 0.03       # captura -> stamp; 0.08 probado A/B en el robot: sin mejora
     min_move_time: 0.14
     joint_deadband_rad: 0.03    # ~1.7°: no corrige temblores menores
-    deadband_enter_deg: 5.0     # quieto mientras la cabeza esté a < 5° del eje óptico
-    deadband_exit_deg: 2.0      # al salir de la zona, recentra hasta < 2° (histéresis)
+    deadband_enter_deg: 2.0     # quieto mientras la cabeza esté a < 2° del eje óptico (ruido del Kalman ~0.06° quieto)
+    deadband_exit_deg: 0.5      # al salir de la zona, recentra hasta < 0.5° (histéresis)
     id_tracking: true           # ByteTrack: ID por persona, se sigue solo el objetivo elegido
     auto_select_target: false   # true = seguir siempre el ID más cercano (app web: interruptor "Más cercana")
     auto_switch_ratio: 1.3      # cambia al otro ID solo si su caja es 1.3x mayor (evita saltar entre dos)

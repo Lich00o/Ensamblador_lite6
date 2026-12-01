@@ -169,7 +169,7 @@ Valores clave del robot real:
 | `stream_lookahead_s` | 0.10 | 0.15 triplicó la vibración |
 | `cam_radius_gain` / `cam_z_gain` | 0 / 0 | La cámara solo gira |
 | `kf_accel_std` / `kf_meas_depth_std` | 0.1 / 0.6 | Afinado en la fase A |
-| `deadband_enter_deg` / `deadband_exit_deg` | 5 / 2 | |
+| `deadband_enter_deg` / `deadband_exit_deg` | 2 / 0.5 | Medido 2026-12-01 con `measure_deadband.py`: 5/2 dejaba a la persona quieta a ~4° del centro; ruido con la persona quieta 0.06° |
 | `reid_thresh` | 0.8 | Con 0.6 fusionó a dos personas |
 
 ## 5. Cómo lanzar la app (robot real)
