@@ -1,0 +1,146 @@
+"""Detección de cubos sobre la mesa con la cámara RGB de la muñeca (sin profundidad).
+
+La cámara mira hacia abajo sobre una zona de la mesa. Se segmenta lo que no es fondo dentro de la
+zona proyectada en la imagen y, para cada mancha, se ajusta la pose (x, y, yaw) del cubo apoyado en
+la mesa cuya silueta proyectada (casco convexo de los 8 vértices) coincide con el contorno observado.
+Tomar el centro de la mancha sesgaría unos mm: desde arriba también se ven los costados del cubo.
+
+Todo en link_base. T_base_opt = FK(q) @ X (X = calibración eef -> óptico).
+"""
+
+from __future__ import annotations
+
+import cv2
+import numpy as np
+from scipy.optimize import minimize
+
+from lite6_handeye.pick_place import topdown_tcp
+
+
+def observe_eef_pose(center_xy, cam_height, X_eef_opt, table_z=0.0, yaw=0.0):
+    """Pose de link_eef (herramienta vertical, giro yaw) que deja el centro óptico sobre center_xy a
+    cam_height de la mesa. El eje óptico queda vertical salvo el error de montaje de la cámara."""
+    T_eef = topdown_tcp([0.0, 0.0, 0.0], yaw)          # misma orientación que la herramienta vertical
+    p_opt = np.array([center_xy[0], center_xy[1], table_z + cam_height])
+    T_eef[:3, 3] = p_opt - T_eef[:3, :3] @ X_eef_opt[:3, 3]
+    return T_eef
+
+
+def project(points_base, T_base_opt, K, D):
+    T_opt_base = np.linalg.inv(T_base_opt)
+    rvec, _ = cv2.Rodrigues(T_opt_base[:3, :3])
+    uv, _ = cv2.projectPoints(np.asarray(points_base, np.float64).reshape(-1, 1, 3), rvec,
+                              T_opt_base[:3, 3], K, D)
+    return uv.reshape(-1, 2)
+
+
+def pixel_to_plane(uv, T_base_opt, K, D, z):
+    """Rayos de los píxeles intersecados con el plano horizontal z (link_base)."""
+    und = cv2.undistortPoints(np.asarray(uv, np.float64).reshape(-1, 1, 2), K, D).reshape(-1, 2)
+    rays = T_base_opt[:3, :3] @ np.c_[und, np.ones(len(und))].T          # 3 x N
+    o = T_base_opt[:3, 3]
+    s = (z - o[2]) / rays[2]
+    return (o[:, None] + rays * s).T
+
+
+def cube_corners(pose, size, table_z=0.0):
+    x, y, yaw = pose
+    h = size / 2.0
+    c, s = np.cos(yaw), np.sin(yaw)
+    pts = []
+    for dz in (0.0, size):
+        for dx, dy in ((h, h), (-h, h), (-h, -h), (h, -h)):
+            pts.append([x + c * dx - s * dy, y + s * dx + c * dy, table_z + dz])
+    return np.array(pts)
+
+
+def cube_silhouette(pose, size, T_base_opt, K, D, table_z=0.0):
+    uv = project(cube_corners(pose, size, table_z), T_base_opt, K, D).astype(np.float32)
+    return cv2.convexHull(uv).reshape(-1, 2)
+
+
+def zone_mask(shape, T_base_opt, K, D, center, size, table_z=0.0, margin=0.02):
+    hx, hy = size[0] / 2.0 + margin, size[1] / 2.0 + margin
+    corners = [[center[0] + sx * hx, center[1] + sy * hy, table_z]
+               for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1))]
+    poly = project(corners, T_base_opt, K, D).astype(np.int32)
+    m = np.zeros(shape[:2], np.uint8)
+    cv2.fillConvexPoly(m, poly, 255)
+    return m
+
+
+def segment(bgr, roi, bg_regions, thr=30.0, min_area=200):
+    """Contornos de lo que difiere de todos los fondos (en Lab) dentro de roi. bg_regions: máscaras
+    de las que se toma el color mediano de cada fondo (p. ej. la zona y la mesa alrededor)."""
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+    dist = np.full(lab.shape[:2], np.inf, np.float32)
+    for r in bg_regions:
+        if np.count_nonzero(r):
+            dist = np.minimum(dist, np.linalg.norm(lab - np.median(lab[r > 0], axis=0), axis=2))
+    m = ((dist > thr) & (roi > 0)).astype(np.uint8) * 255
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    return [c.reshape(-1, 2).astype(np.float32) for c in cnts if cv2.contourArea(c) >= min_area]
+
+
+def _poly_dist(poly, pts):
+    """Distancia (px) de cada punto al borde del polígono."""
+    poly = poly.reshape(-1, 1, 2).astype(np.float32)
+    return np.array([abs(cv2.pointPolygonTest(poly, (float(u), float(v)), True)) for u, v in pts])
+
+
+def _sample_boundary(poly, n=60):
+    p = np.vstack([poly, poly[:1]])
+    seg = np.linalg.norm(np.diff(p, axis=0), axis=1)
+    t = np.linspace(0.0, seg.sum(), n, endpoint=False)
+    out, acc, i = [], 0.0, 0
+    for tt in t:
+        while acc + seg[i] < tt:
+            acc += seg[i]
+            i += 1
+        f = (tt - acc) / max(seg[i], 1e-9)
+        out.append(p[i] + f * (p[i + 1] - p[i]))
+    return np.array(out)
+
+
+def fit_cube(contour, size, T_base_opt, K, D, table_z=0.0):
+    """Pose (x, y, yaw) del cubo cuya silueta mejor coincide con el contorno. Devuelve (pose, residuo_px)."""
+    obs = contour[::max(1, len(contour) // 120)]
+    # inicio: centroide del contorno proyectado a media altura; yaw del rectángulo mínimo
+    m = cv2.moments(contour)
+    c_uv = [m['m10'] / m['m00'], m['m01'] / m['m00']]
+    x0, y0, _ = pixel_to_plane([c_uv], T_base_opt, K, D, table_z + size / 2.0)[0]
+    box = cv2.boxPoints(cv2.minAreaRect(contour))
+    e = pixel_to_plane(box[:2], T_base_opt, K, D, table_z + size)
+    yaw0 = float(np.arctan2(e[1, 1] - e[0, 1], e[1, 0] - e[0, 0])) % (np.pi / 2)
+
+    def cost(p):
+        sil = cube_silhouette(p, size, T_base_opt, K, D, table_z)
+        a = _poly_dist(sil, obs)                                       # contorno -> modelo
+        b = _poly_dist(contour, _sample_boundary(sil))                 # modelo -> contorno
+        return float(np.mean(a) + np.mean(b)) / 2.0
+
+    best = None
+    for yaw in (yaw0, yaw0 + np.pi / 4):          # el rectángulo mínimo puede confundir la diagonal
+        r = minimize(cost, [x0, y0, yaw], method='Nelder-Mead',
+                     options={'xatol': 1e-5, 'fatol': 1e-4, 'initial_simplex': [
+                         [x0, y0, yaw], [x0 + 0.003, y0, yaw], [x0, y0 + 0.003, yaw], [x0, y0, yaw + 0.1]]})
+        if best is None or r.fun < best.fun:
+            best = r
+    x, y, yaw = best.x
+    return np.array([x, y, (yaw + np.pi / 4) % (np.pi / 2) - np.pi / 4]), float(best.fun)
+
+
+def detect_cubes(bgr, T_base_opt, K, D, zone_center, zone_size, size, table_z=0.0,
+                 thr=30.0, max_residual_px=3.0):
+    """Cubos dentro de la zona: lista de dicts {x, y, yaw, residual_px}, ordenados por x, y."""
+    inner = zone_mask(bgr.shape, T_base_opt, K, D, zone_center, zone_size, table_z, margin=0.0)
+    roi = zone_mask(bgr.shape, T_base_opt, K, D, zone_center, zone_size, table_z, margin=0.02)
+    ring = cv2.bitwise_and(roi, cv2.bitwise_not(inner))      # mesa alrededor de la zona
+    out = []
+    for c in segment(bgr, roi, [inner, ring], thr):
+        pose, res = fit_cube(c, size, T_base_opt, K, D, table_z)
+        if res <= max_residual_px:
+            out.append({'x': float(pose[0]), 'y': float(pose[1]), 'yaw': float(pose[2]), 'residual_px': res})
+    return sorted(out, key=lambda d: (round(d['x'], 2), d['y']))

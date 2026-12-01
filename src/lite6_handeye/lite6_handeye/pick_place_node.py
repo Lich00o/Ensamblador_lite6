@@ -1,24 +1,31 @@
 """Nodo ROS 2 de pick & place con la ventosa (Etapa 1).
 
-Cada ronda: (A) apila las piezas de la zona de recogida en una torre en la zona de armado, alineadas
-con la mesa; (B) desarma la torre de arriba hacia abajo y deja las piezas en fila en la zona de
-recogida. Así se puede repetir sin reacomodar a mano (criterio de la etapa: 20/20 transferencias con
-error <= 3 mm).
+Cada ronda: (A) toma las piezas de la zona de recogida y las apila en una torre en la zona de armado,
+alineadas con la mesa; (B) desarma la torre de arriba hacia abajo y deja las piezas en fila en la zona
+de recogida. Así se puede repetir sin reacomodar a mano (criterio de la etapa: 20/20 transferencias
+con error <= 3 mm).
 
 Por transferencia: punta sobre la pieza -> baja recta a contacto -> vacío -> sube recta y verifica el
 agarre (reintenta una vez) -> traslado articular por arriba de todo -> baja recta -> suelta -> sube.
+
+De dónde salen las poses de la fase A (piece_source):
+  - 'vision': la cámara de la muñeca mira la zona de recogida desde arriba y piece_detector ajusta
+    cada cubo (solo RGB + mesa conocida). La fase B usa las posiciones que el nodo comandó.
+  - 'sim': poses exactas de Gazebo (/model/<pieza>/pose), para probar el movimiento solo.
+Con sim_truth=true (simulación) se leen además las poses de Gazebo para medir errores: de detección y
+de colocación.
 
 Interfaz (igual en sim y en el robot real):
   - /lite6_traj_controller/follow_joint_trajectory (FollowJointTrajectory)
   - /ufactory/set_vacuum_gripper, /ufactory/get_vacuum_gripper (xarm_msgs)
   - si existe /person_tracker/set_tracking, pausa el seguimiento antes de mover.
-Poses de las piezas: piece_source = 'sim' -> /model/<pieza>/pose (Gazebo). Visión: pendiente.
 Servicio ~/run (std_srvs/Trigger): corre `rounds` rondas y responde con el resumen.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 
@@ -31,14 +38,15 @@ from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
-from sensor_msgs.msg import JointState
+from sensor_msgs.msg import CameraInfo, Image, JointState
 from std_msgs.msg import String
 from std_srvs.srv import SetBool, Trigger
 from trajectory_msgs.msg import JointTrajectoryPoint
 from xarm_msgs.srv import GetInt16, VacuumGripperCtrl
 
+from lite6_handeye import calib_io, piece_detector, sim_vacuum
 from lite6_handeye import pick_place as pp
-from lite6_handeye import sim_vacuum
+from lite6_handeye.image_conv import image_to_numpy, to_bgr
 
 JOINTS = [f'joint{i}' for i in range(1, 7)]
 
@@ -58,7 +66,13 @@ class PickPlaceNode(Node):
         d('zone.discard.size', [0.10, 0.10])
         d('piece.size', 0.030)
         d('pieces', ['cube_1', 'cube_2', 'cube_3'])
-        d('piece_source', 'sim')          # sim: /model/<pieza>/pose de Gazebo
+        d('piece_source', 'vision')       # vision | sim
+        d('sim_truth', False)             # leer /model/<pieza>/pose de Gazebo para medir errores
+        d('calibration_file', '~/.ros/lite6_handeye/lite6_zed_calib.yaml')   # eef -> óptico
+        d('image_topic', '/camera/color/image_raw')
+        d('camera_info_topic', '/camera/color/camera_info')
+        d('observe_height_m', 0.25)       # centro óptico sobre la mesa al mirar una zona
+        d('detect_thr', 30.0)             # distancia Lab mínima al fondo para segmentar
         d('approach_m', 0.05)             # altura de aproximación sobre la cara superior
         d('clearance_m', 0.04)            # margen del traslado por arriba de la pieza más alta
         d('linear_speed', 0.05)           # m/s en las rectas de bajada/subida
@@ -69,15 +83,24 @@ class PickPlaceNode(Node):
         d('run_on_start', False)
         P = lambda n: self.get_parameter(n).value  # noqa: E731
         self.P = P
+        self.vision = P('piece_source') == 'vision'
 
         cb = ReentrantCallbackGroup()
         self.q = None
-        self.poses = {}                   # pieza -> (xyz, yaw)
+        self.truth = {}                   # pieza -> (xyz, yaw) de Gazebo (solo sim)
+        self.img, self.info = None, None
         self.create_subscription(JointState, '/joint_states', self._on_js, 10, callback_group=cb)
-        if P('piece_source') == 'sim':
+        if P('piece_source') == 'sim' or P('sim_truth'):
             for p in P('pieces'):
                 self.create_subscription(PoseStamped, sim_vacuum.pose_topic(p),
-                                         lambda m, p=p: self._on_pose(p, m), 10, callback_group=cb)
+                                         lambda m, p=p: self._on_truth(p, m), 10, callback_group=cb)
+        if self.vision:
+            self.X = calib_io.tf_dict_to_T(
+                calib_io.load_result(os.path.expanduser(P('calibration_file')))['eef_to_optical'])
+            self.create_subscription(Image, P('image_topic'), lambda m: setattr(self, 'img', m), 1,
+                                     callback_group=cb)
+            self.create_subscription(CameraInfo, P('camera_info_topic'), lambda m: setattr(self, 'info', m), 1,
+                                     callback_group=cb)
         self.traj = ActionClient(self, FollowJointTrajectory,
                                  '/lite6_traj_controller/follow_joint_trajectory', callback_group=cb)
         self.vset = self.create_client(VacuumGripperCtrl, '/ufactory/set_vacuum_gripper', callback_group=cb)
@@ -88,7 +111,7 @@ class PickPlaceNode(Node):
         self.busy = threading.Lock()
         if P('run_on_start'):
             threading.Thread(target=self._run_on_start, daemon=True).start()
-        self.get_logger().info('pick_place listo: ~/run para empezar')
+        self.get_logger().info(f'pick_place listo ({P("piece_source")}): ~/run para empezar')
 
     # ------------------------------------------------------------------ entradas
     def _on_js(self, m):
@@ -96,9 +119,9 @@ class PickPlaceNode(Node):
         if all(j in pos for j in JOINTS):
             self.q = np.array([pos[j] for j in JOINTS])
 
-    def _on_pose(self, piece, m):
+    def _on_truth(self, piece, m):
         p, o = m.pose.position, m.pose.orientation
-        self.poses[piece] = (np.array([p.x, p.y, p.z]), pp.yaw_from_quat(o.x, o.y, o.z, o.w))
+        self.truth[piece] = (np.array([p.x, p.y, p.z]), pp.yaw_from_quat(o.x, o.y, o.z, o.w))
 
     # ------------------------------------------------------------------ utilidades
     def _wait(self, fut, timeout=60.0):
@@ -108,9 +131,6 @@ class PickPlaceNode(Node):
                 raise pp.PlanError('timeout esperando respuesta')
             time.sleep(0.005)
         return fut.result()
-
-    def _settle(self, s):
-        time.sleep(s)
 
     def _run_traj(self, qs, times):
         g = FollowJointTrajectory.Goal()
@@ -134,11 +154,10 @@ class PickPlaceNode(Node):
         qs = pp.line(a, b, yaw, self.q, self.tcp)
         dt = np.linalg.norm(np.subtract(b, a)) / float(self.P('linear_speed')) / len(qs)
         self._run_traj(qs, [dt * (i + 1) for i in range(len(qs))])
-        return qs[-1]
 
     def vacuum(self, on):
         r = self._wait(self.vset.call_async(VacuumGripperCtrl.Request(on=on)))
-        self._settle(float(self.P('vacuum_settle_s')))
+        time.sleep(float(self.P('vacuum_settle_s')))
         if r.ret != 0:
             raise pp.PlanError(f'set_vacuum_gripper({on}) ret={r.ret} {r.message}')
 
@@ -148,71 +167,20 @@ class PickPlaceNode(Node):
     def tcp_now(self):
         return pp.tcp_xyz(self.q, self.tcp)
 
-    def travel_z(self):
-        """Altura de la punta para trasladar: por arriba de la pieza más alta + la pieza en la ventosa."""
-        tops = [xyz[2] + self.size / 2.0 for xyz, _ in self.poses.values()] or [self.table_z]
-        return max(tops) + self.size + float(self.P('clearance_m'))
-
-    # ------------------------------------------------------------------ transferencia
-    def transfer(self, piece, dst_xyz, dst_yaw):
-        """Lleva la pieza a dst_xyz (centro) con yaw dst_yaw. Devuelve el error medido."""
-        src, src_yaw = self.poses[piece]
-        top = src[2] + self.size / 2.0
-        ap = float(self.P('approach_m'))
-        yaw_p = pp.wrap(np.arctan2(src[1], src[0]))           # herramienta mirando "hacia afuera"
-        z_tr = self.travel_z()
-
-        # 1) sobre la pieza, por arriba de todo (si la ventosa ya está vertical, primero sube recto;
-        # si no, p. ej. desde la pose de inicio, va directo con un movimiento articular)
-        up = self.tcp_now()
-        if self._tool_vertical() and up[2] < z_tr:
-            self.move_line(up, [up[0], up[1], z_tr], self._yaw_now())
-        seed = self.q.copy()
-        seed[0] = np.arctan2(src[1], src[0])
-        q_above = pp.solve([src[0], src[1], z_tr], yaw_p, seed, self.tcp)
-        self._check_travel(self.q, q_above, z_tr)
-        self.move_joint(q_above)
-        # 2) baja a contacto, vacío, sube y verifica (un reintento)
-        for attempt in (1, 2):
-            self.move_line([src[0], src[1], z_tr], [src[0], src[1], top + ap], yaw_p)
-            self.move_line([src[0], src[1], top + ap], [src[0], src[1], top], yaw_p)
-            self.vacuum(True)
-            self.move_line([src[0], src[1], top], [src[0], src[1], z_tr], yaw_p)
-            if self._grasp_ok(piece, src):
-                break
-            self.get_logger().warn(f'{piece}: agarre fallido (intento {attempt})')
-            self.vacuum(False)
-            if attempt == 2:
-                raise pp.PlanError(f'{piece}: no se pudo agarrar')
-            src, src_yaw = self.poses[piece]
-            top = src[2] + self.size / 2.0
-        # 3) traslado por arriba y bajada al destino
-        dst_top = dst_xyz[2] + self.size / 2.0
-        yaw_ref = pp.wrap(np.arctan2(dst_xyz[1], dst_xyz[0]))
-        yaw_d = pp.place_yaw(src_yaw, yaw_p, dst_yaw, yaw_ref)
-        z_tr = max(z_tr, dst_top + float(self.P('place_gap_m')) + ap)
-        seed = self.q.copy()
-        seed[0] = np.arctan2(dst_xyz[1], dst_xyz[0])
-        q_dst = pp.solve([dst_xyz[0], dst_xyz[1], z_tr], yaw_d, seed, self.tcp)
-        self._check_travel(self.q, q_dst, z_tr)
-        self.move_joint(q_dst)
-        place = dst_top + float(self.P('place_gap_m'))
-        self.move_line([dst_xyz[0], dst_xyz[1], z_tr], [dst_xyz[0], dst_xyz[1], place + ap], yaw_d)
-        self.move_line([dst_xyz[0], dst_xyz[1], place + ap], [dst_xyz[0], dst_xyz[1], place], yaw_d)
-        self.vacuum(False)
-        self.move_line([dst_xyz[0], dst_xyz[1], place], [dst_xyz[0], dst_xyz[1], place + ap], yaw_d)
-        self._settle(0.5)
-        got, got_yaw = self.poses[piece]
-        return {'piece': piece, 'xy_mm': 1000 * float(np.hypot(*(got[:2] - dst_xyz[:2]))),
-                'z_mm': 1000 * float(got[2] - dst_xyz[2]),
-                'yaw_deg': float(np.degrees(pp.yaw_error(got_yaw, dst_yaw)))}
-
     def _tool_vertical(self, tol_deg=5.0):
         return pp.lite6_fk(self.q)[2, 2] < -np.cos(np.radians(tol_deg))
 
     def _yaw_now(self):
         R = pp.lite6_fk(self.q)[:3, :3]
         return float(np.arctan2(R[1, 0], R[0, 0]))
+
+    def travel_z(self):
+        """Altura de la punta para trasladar: por arriba de lo más alto de la mesa (piezas sueltas y la
+        torre) + la pieza colgando de la ventosa + margen."""
+        top = self.table_z + self.size * max(1, len(self.tower))
+        if self.truth:
+            top = max(top, max(xyz[2] + self.size / 2.0 for xyz, _ in self.truth.values()))
+        return top + self.size + float(self.P('clearance_m'))
 
     def _check_travel(self, q0, q1, z_tr):
         """El traslado articular no debe bajar la punta (con la pieza colgando) a la altura de las piezas."""
@@ -221,12 +189,98 @@ class PickPlaceNode(Node):
         if low < floor:
             raise pp.PlanError(f'el traslado baja la punta a {low:.3f} m (mínimo {floor:.3f})')
 
-    def _grasp_ok(self, piece, src):
+    def go_above(self, xy, yaw, z_tr):
+        """Sube recto (si la ventosa está vertical) y va por arriba hasta xy a la altura z_tr."""
+        up = self.tcp_now()
+        if self._tool_vertical() and up[2] < z_tr:
+            self.move_line(up, [up[0], up[1], z_tr], self._yaw_now())
+        seed = self.q.copy()
+        seed[0] = np.arctan2(xy[1], xy[0])
+        q = pp.solve([xy[0], xy[1], z_tr], yaw, seed, self.tcp)
+        self._check_travel(self.q, q, z_tr)
+        self.move_joint(q)
+
+    # ------------------------------------------------------------------ visión
+    def observe(self, center, size):
+        """Mira la zona desde arriba y devuelve los cubos detectados [(xyz, yaw)]."""
+        T_eef = piece_detector.observe_eef_pose(center, float(self.P('observe_height_m')), self.X,
+                                                self.table_z)
+        up = self.tcp_now()
+        z_tr = self.travel_z()
+        if self._tool_vertical() and up[2] < z_tr:
+            self.move_line(up, [up[0], up[1], z_tr], self._yaw_now())
+        seed = self.q.copy()
+        seed[0] = np.arctan2(T_eef[1, 3], T_eef[0, 3])
+        q, ok = pp.lite6_ik_6dof(T_eef, seed)
+        if not ok or not pp.within_limits(q):
+            raise pp.PlanError('sin IK para la pose de observación')
+        self._check_travel(self.q, q, z_tr)
+        self.move_joint(q)
+        time.sleep(0.5)                               # que se asiente antes de la foto
+        self.img = None
+        t0 = time.monotonic()
+        while (self.img is None or self.info is None) and time.monotonic() - t0 < 5.0:
+            time.sleep(0.02)
+        if self.img is None or self.info is None:
+            raise pp.PlanError('sin imagen o camera_info')
+        K = np.array(self.info.k).reshape(3, 3)
+        D = np.array(self.info.d) if len(self.info.d) else np.zeros(5)
+        raw, enc = image_to_numpy(self.img)
+        dets = piece_detector.detect_cubes(to_bgr(raw, enc), pp.lite6_fk(self.q) @ self.X, K, D, center,
+                                           size, self.size, self.table_z, float(self.P('detect_thr')))
+        z = self.table_z + self.size / 2.0
+        return [(np.array([d['x'], d['y'], z]), d['yaw']) for d in dets]
+
+    def match_truth(self, xyz):
+        """Pieza de Gazebo más cercana a xyz (solo para medir en sim)."""
+        if not self.truth:
+            return None
+        return min(self.truth, key=lambda p: np.linalg.norm(self.truth[p][0][:2] - xyz[:2]))
+
+    # ------------------------------------------------------------------ transferencia
+    def transfer(self, src, src_yaw, dst_xyz, dst_yaw, name=None):
+        """Lleva la pieza con centro src (yaw src_yaw) a dst_xyz con yaw dst_yaw. name: pieza de Gazebo
+        para medir el error (sim). Devuelve el error medido (si hay verdad) y la pose comandada."""
+        top = src[2] + self.size / 2.0
+        ap = float(self.P('approach_m'))
+        yaw_p = pp.wrap(np.arctan2(src[1], src[0]))           # herramienta mirando "hacia afuera"
+        z_tr = self.travel_z()
+        self.go_above(src, yaw_p, z_tr)
+        for attempt in (1, 2):
+            self.move_line([src[0], src[1], z_tr], [src[0], src[1], top + ap], yaw_p)
+            self.move_line([src[0], src[1], top + ap], [src[0], src[1], top], yaw_p)
+            self.vacuum(True)
+            self.move_line([src[0], src[1], top], [src[0], src[1], z_tr], yaw_p)
+            if self._grasp_ok(name, src):
+                break
+            self.get_logger().warn(f'agarre fallido en {np.round(src[:2], 4)} (intento {attempt})')
+            self.vacuum(False)
+            if attempt == 2:
+                raise pp.PlanError(f'no se pudo agarrar la pieza en {np.round(src[:2], 4)}')
+        dst_top = dst_xyz[2] + self.size / 2.0
+        yaw_d = pp.place_yaw(src_yaw, yaw_p, dst_yaw, pp.wrap(np.arctan2(dst_xyz[1], dst_xyz[0])))
+        z_tr = max(z_tr, dst_top + float(self.P('place_gap_m')) + ap)
+        self.go_above(dst_xyz, yaw_d, z_tr)
+        place = dst_top + float(self.P('place_gap_m'))
+        self.move_line([dst_xyz[0], dst_xyz[1], z_tr], [dst_xyz[0], dst_xyz[1], place + ap], yaw_d)
+        self.move_line([dst_xyz[0], dst_xyz[1], place + ap], [dst_xyz[0], dst_xyz[1], place], yaw_d)
+        self.vacuum(False)
+        self.move_line([dst_xyz[0], dst_xyz[1], place], [dst_xyz[0], dst_xyz[1], place + ap], yaw_d)
+        res = {'piece': name or '?'}
+        if name in self.truth:
+            time.sleep(0.5)
+            got, got_yaw = self.truth[name]
+            res.update({'xy_mm': 1000 * float(np.hypot(*(got[:2] - dst_xyz[:2]))),
+                        'z_mm': 1000 * float(got[2] - dst_xyz[2]),
+                        'yaw_deg': float(np.degrees(pp.yaw_error(got_yaw, dst_yaw)))})
+        return res
+
+    def _grasp_ok(self, name, src):
         if not self.holding():
             return False
-        if self.P('piece_source') == 'sim':        # en sim se puede comprobar que la pieza subió
-            self._settle(0.2)
-            return self.poses[piece][0][2] > src[2] + 0.02
+        if name in self.truth:                       # en sim se puede comprobar que la pieza subió
+            time.sleep(0.2)
+            return self.truth[name][0][2] > src[2] + 0.02
         return True
 
     # ------------------------------------------------------------------ rondas
@@ -234,44 +288,68 @@ class PickPlaceNode(Node):
         self.tcp = float(self.P('tcp_offset_m'))
         self.size = float(self.P('piece.size'))
         self.table_z = float(self.P('table.z'))
+        self.tower = []
         pieces = list(self.P('pieces'))
         t0 = time.monotonic()
-        while (self.q is None or any(p not in self.poses for p in pieces)) and time.monotonic() - t0 < 10:
+        while self.q is None and time.monotonic() - t0 < 10:
             time.sleep(0.1)
         if self.q is None:
             raise pp.PlanError('sin /joint_states')
-        missing = [p for p in pieces if p not in self.poses]
-        if missing:
-            raise pp.PlanError(f'sin pose de {missing}')
+        if self.P('piece_source') == 'sim':
+            while any(p not in self.truth for p in pieces) and time.monotonic() - t0 < 10:
+                time.sleep(0.1)
+            if any(p not in self.truth for p in pieces):
+                raise pp.PlanError(f'sin pose de Gazebo de {[p for p in pieces if p not in self.truth]}')
         if self.tracking.wait_for_service(timeout_sec=0.5):
             self._wait(self.tracking.call_async(SetBool.Request(data=False)))
             self.get_logger().info('seguimiento de personas en pausa')
         asm = self.P('zone.assembly.center')
-        pick_c = self.P('zone.pick.center')
+        pick_c, pick_s = self.P('zone.pick.center'), self.P('zone.pick.size')
         results = []
         for r in range(rounds):
-            # A) recogida -> torre en armado (más cercana a la base primero: deja libre el resto)
-            order = sorted(pieces, key=lambda p: np.hypot(*self.poses[p][0][:2]))
-            for lvl, p in enumerate(order):
-                res = self.transfer(p, pp.stack_slot(asm, lvl, self.size, self.table_z), 0.0)
+            # A) recogida -> torre en armado (la más cercana a la base primero)
+            if self.vision:
+                srcs = self.observe(pick_c, pick_s)
+                for xyz, yaw in srcs:
+                    n = self.match_truth(xyz)
+                    if n:
+                        e = 1000 * float(np.hypot(*(self.truth[n][0][:2] - xyz[:2])))
+                        self.get_logger().info(f'[ronda {r + 1}] detectado {n}: error de detección {e:.2f} mm')
+                srcs = [(xyz, yaw, self.match_truth(xyz)) for xyz, yaw in srcs]
+                if not srcs:
+                    raise pp.PlanError('no se detectó ninguna pieza en la zona de recogida')
+            else:
+                srcs = [(self.truth[p][0], self.truth[p][1], p) for p in pieces]
+            srcs.sort(key=lambda s: np.hypot(*s[0][:2]))
+            for xyz, yaw, name in srcs:
+                slot = pp.stack_slot(asm, len(self.tower), self.size, self.table_z)
+                res = self.transfer(xyz, yaw, slot, 0.0, name)
+                self.tower.append((slot, name))
                 self._report(r, 'apilar', res, results)
-            # B) torre -> fila en recogida (de arriba hacia abajo)
-            slots = pp.row_slots(pick_c, len(pieces), self.size, self.table_z)
-            for p, slot in zip(reversed(order), slots):
-                res = self.transfer(p, slot, 0.0)
+            # B) torre -> fila en recogida (de arriba hacia abajo), desde las posiciones comandadas
+            slots = pp.row_slots(pick_c, len(self.tower), self.size, self.table_z)
+            for slot in slots:
+                xyz, name = self.tower.pop()
+                res = self.transfer(xyz, 0.0, slot, 0.0, name)
                 self._report(r, 'devolver', res, results)
-        xy = np.array([x['xy_mm'] for x in results])
+        measured = [x for x in results if 'xy_mm' in x]
+        if not measured:
+            return f'{len(results)} transferencias (sin medición de error: no es simulación)'
+        xy = np.array([x['xy_mm'] for x in measured])
         ok = int(np.sum(xy <= 3.0))
-        return (f'{ok}/{len(results)} transferencias con error XY <= 3 mm | XY medio {xy.mean():.2f} mm, '
-                f'máx {xy.max():.2f} mm | Z máx {max(abs(x["z_mm"]) for x in results):.2f} mm | '
-                f'yaw máx {max(x["yaw_deg"] for x in results):.2f}°')
+        return (f'{ok}/{len(measured)} transferencias con error XY <= 3 mm | XY medio {xy.mean():.2f} mm, '
+                f'máx {xy.max():.2f} mm | Z máx {max(abs(x["z_mm"]) for x in measured):.2f} mm | '
+                f'yaw máx {max(x["yaw_deg"] for x in measured):.2f}°')
 
     def _report(self, rnd, phase, res, results):
         res.update({'round': rnd + 1, 'phase': phase})
         results.append(res)
         self.pub_result.publish(String(data=json.dumps(res)))
-        self.get_logger().info(f'[ronda {rnd + 1} {phase}] {res["piece"]}: XY {res["xy_mm"]:.2f} mm, '
-                               f'Z {res["z_mm"]:+.2f} mm, yaw {res["yaw_deg"]:.2f}°')
+        if 'xy_mm' in res:
+            self.get_logger().info(f'[ronda {rnd + 1} {phase}] {res["piece"]}: XY {res["xy_mm"]:.2f} mm, '
+                                   f'Z {res["z_mm"]:+.2f} mm, yaw {res["yaw_deg"]:.2f}°')
+        else:
+            self.get_logger().info(f'[ronda {rnd + 1} {phase}] pieza colocada')
 
     def _on_run(self, req, resp):
         if not self.busy.acquire(blocking=False):

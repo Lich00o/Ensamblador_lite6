@@ -124,3 +124,8 @@ pick_place:
     zone.discard.center: [0.0, -0.28] # descarte (rojo)
     zone.discard.size: [0.10, 0.10]
     piece.size: 0.030                 # cubos de prueba de 30 mm
+    piece_source: vision              # vision (cámara) | sim (poses exactas de Gazebo, solo para probar movimiento)
+    calibration_file: ~/.ros/lite6_handeye/lite6_zed_calib.yaml   # sim: ~/.ros/lite6_handeye/sim_ground_truth.yaml
+    image_topic: /camera/color/image_raw
+    camera_info_topic: /camera/color/camera_info
+    observe_height_m: 0.25            # centro óptico sobre la mesa al mirar la zona de recogida

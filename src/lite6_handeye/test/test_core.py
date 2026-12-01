@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from lite6_handeye import charuco, handeye_solver, person_tracker, pick_place, pose_sampler, sim_vacuum
+from lite6_handeye import (charuco, handeye_solver, person_tracker, pick_place, piece_detector,
+                           pose_sampler, sim_vacuum)
 from lite6_handeye.transforms import T_from_xyz_rpy, inv_T, make_T, rotation_angle
 
 
@@ -486,3 +487,34 @@ def test_pick_place_vertical_line_is_reachable_and_straight():
     assert np.allclose(pts[:, :2], [0.28, 0.0], atol=5e-4) and np.isclose(pts[-1, 2], 0.03, atol=5e-4)
     with pytest.raises(pick_place.PlanError):
         pick_place.solve([0.60, 0.0, 0.03], 0.0, seed, tcp)          # fuera de alcance
+
+
+def _render_topdown(poses, size, T_base_opt, K, D, zone_c, zone_s):
+    img = np.full((720, 1280, 3), (102, 133, 158), np.uint8)                    # mesa (BGR)
+    zc = [[zone_c[0] + sx * zone_s[0] / 2, zone_c[1] + sy * zone_s[1] / 2, 0.0]
+          for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1))]
+    cv2.fillConvexPoly(img, piece_detector.project(zc, T_base_opt, K, D).astype(np.int32), (90, 180, 76))
+    for i, p in enumerate(poses):
+        col = [(26, 190, 230), (51, 64, 217), (217, 140, 51)][i % 3]
+        sil = piece_detector.cube_silhouette(p, size, T_base_opt, K, D)
+        cv2.fillConvexPoly(img, np.round(sil).astype(np.int32), tuple(int(c * 0.6) for c in col))  # costados
+        top = piece_detector.project(piece_detector.cube_corners(p, size)[4:], T_base_opt, K, D)
+        cv2.fillConvexPoly(img, np.round(top).astype(np.int32), col)                              # cara superior
+    return img
+
+
+def test_piece_detector_recovers_cube_poses_from_topdown_view():
+    K = np.array([[983.6, 0, 640], [0, 983.6, 360], [0, 0, 1.0]])
+    D = np.zeros(5)
+    X = T_from_xyz_rpy([0.0045, -0.065, 0.048], np.deg2rad([2.0, -1.5, 180.0]))   # cámara con error de montaje
+    T_eef = piece_detector.observe_eef_pose([0.28, 0.0], 0.25, X)
+    T_base_opt = T_eef @ X
+    truth = [(0.25, -0.035, 0.20), (0.31, 0.0, -0.35), (0.25, 0.04, 0.60)]
+    truth = [(x, y, (yaw + np.pi / 4) % (np.pi / 2) - np.pi / 4) for x, y, yaw in truth]
+    img = _render_topdown(truth, 0.03, T_base_opt, K, D, [0.28, 0.0], [0.12, 0.12])
+    det = piece_detector.detect_cubes(img, T_base_opt, K, D, [0.28, 0.0], [0.12, 0.12], 0.03)
+    assert len(det) == 3
+    for x, y, yaw in truth:
+        d = min(det, key=lambda d: np.hypot(d['x'] - x, d['y'] - y))
+        assert np.hypot(d['x'] - x, d['y'] - y) < 0.5e-3
+        assert np.degrees(pick_place.yaw_error(d['yaw'], yaw)) < 1.0
