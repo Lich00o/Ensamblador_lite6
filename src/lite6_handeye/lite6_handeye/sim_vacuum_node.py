@@ -6,8 +6,8 @@ Servicios (mismos nombres y tipos que xarm_api, para que el pick & place no dist
   - /ufactory/get_vacuum_gripper (xarm_msgs/srv/GetInt16): data = 1 si sostiene una pieza.
     En la sim equivale a "pieza agarrada"; en el robot real depende del sensor de la ventosa.
 
-Entradas: /joint_states (punta = FK + TCP_OFFSET_M) y las poses de las piezas que publica Gazebo
-(/world/<mundo>/dynamic_pose/info, por ros_gz_bridge). Salidas: /suction/<pieza>/attach|detach
+Entradas: /joint_states (punta = FK + TCP_OFFSET_M) y la pose de cada pieza, /model/<pieza>/pose
+(PosePublisher de Gazebo, por ros_gz_bridge). Salidas: /suction/<pieza>/attach|detach
 (std_msgs/Empty) hacia los DetachableJoint. El plugin arranca con todas las piezas pegadas: al
 iniciar se sueltan.
 """
@@ -18,8 +18,8 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
+from geometry_msgs.msg import PoseStamped
 from std_msgs.msg import Empty
-from tf2_msgs.msg import TFMessage
 from xarm_msgs.srv import GetInt16, VacuumGripperCtrl
 
 from lite6_handeye import sim_vacuum
@@ -34,7 +34,6 @@ class SimVacuumNode(Node):
         d = self.declare_parameter
         d('pieces', ['cube_1', 'cube_2', 'cube_3'])
         d('piece_size', 0.030)
-        d('pose_topic', '/world/pick_place/dynamic_pose/info')
         d('joint_states_topic', '/joint_states')
         d('xy_tol', 0.010)            # m: centro de la copa sobre la cara superior
         d('z_tol', 0.006)             # m: punta apoyada (la copa real cede unos mm)
@@ -51,7 +50,9 @@ class SimVacuumNode(Node):
         self.pub = {p: tuple(self.create_publisher(Empty, t, 10) for t in sim_vacuum.topics(p)[:2])
                     for p in self.pieces}
         self.create_subscription(JointState, P('joint_states_topic'), self._on_js, 10)
-        self.create_subscription(TFMessage, P('pose_topic'), self._on_poses, 10)
+        for p in self.pieces:
+            self.create_subscription(PoseStamped, sim_vacuum.pose_topic(p),
+                                     lambda m, p=p: self._on_pose(p, m), 10)
         self.create_service(VacuumGripperCtrl, '/ufactory/set_vacuum_gripper', self._on_set)
         self.create_service(GetInt16, '/ufactory/get_vacuum_gripper', self._on_get)
         # soltar todo al iniciar (el DetachableJoint arranca pegado); se repite hasta que el puente
@@ -73,11 +74,9 @@ class SimVacuumNode(Node):
         if all(j in pos for j in JOINTS):
             self.q = np.array([pos[j] for j in JOINTS])
 
-    def _on_poses(self, m):
-        for t in m.transforms:
-            if t.child_frame_id in self.pub:
-                v = t.transform.translation
-                self.poses[t.child_frame_id] = (v.x, v.y, v.z)
+    def _on_pose(self, piece, m):
+        v = m.pose.position
+        self.poses[piece] = (v.x, v.y, v.z)
 
     def tcp(self):
         return (lite6_fk(self.q) @ self.T_eef_tcp)[:3, 3]

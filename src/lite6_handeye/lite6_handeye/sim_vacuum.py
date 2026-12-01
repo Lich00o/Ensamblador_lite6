@@ -24,6 +24,11 @@ def topics(piece):
     return f'/suction/{piece}/attach', f'/suction/{piece}/detach', f'/suction/{piece}/state'
 
 
+def pose_topic(piece):
+    """Pose de la pieza en el mundo (PosePublisher del modelo, ver pick_place.sdf)."""
+    return f'/model/{piece}/pose'
+
+
 def urdf_snippet(mesh_uri, pieces, parent_link='link6'):
     """Ventosa + suction_tcp + un DetachableJoint por pieza (el plugin arranca con la pieza pegada:
     sim_vacuum_node las suelta al iniciar). link_eef y la ventosa son fijos: Gazebo los funde en

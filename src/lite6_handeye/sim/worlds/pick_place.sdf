@@ -89,6 +89,11 @@
         <visual name="v"><geometry><box><size>0.03 0.03 0.03</size></box></geometry>
           <material><diffuse>0.90 0.75 0.10 1</diffuse></material></visual>
       </link>
+      <!-- pose de la pieza en /model/<nombre>/pose (sim_vacuum la lee por el puente) -->
+      <plugin filename="gz-sim-pose-publisher-system" name="gz::sim::systems::PosePublisher">
+        <publish_link_pose>false</publish_link_pose><publish_model_pose>true</publish_model_pose>
+        <use_pose_vector_msg>false</use_pose_vector_msg><update_frequency>30</update_frequency>
+      </plugin>
     </model>
     <model name="cube_2">
       <pose>0.31 0.0 0.015 0 0 -0.35</pose>
@@ -100,6 +105,11 @@
         <visual name="v"><geometry><box><size>0.03 0.03 0.03</size></box></geometry>
           <material><diffuse>0.85 0.25 0.20 1</diffuse></material></visual>
       </link>
+      <!-- pose de la pieza en /model/<nombre>/pose (sim_vacuum la lee por el puente) -->
+      <plugin filename="gz-sim-pose-publisher-system" name="gz::sim::systems::PosePublisher">
+        <publish_link_pose>false</publish_link_pose><publish_model_pose>true</publish_model_pose>
+        <use_pose_vector_msg>false</use_pose_vector_msg><update_frequency>30</update_frequency>
+      </plugin>
     </model>
     <model name="cube_3">
       <pose>0.25 0.04 0.015 0 0 0.60</pose>
@@ -111,6 +121,11 @@
         <visual name="v"><geometry><box><size>0.03 0.03 0.03</size></box></geometry>
           <material><diffuse>0.20 0.55 0.85 1</diffuse></material></visual>
       </link>
+      <!-- pose de la pieza en /model/<nombre>/pose (sim_vacuum la lee por el puente) -->
+      <plugin filename="gz-sim-pose-publisher-system" name="gz::sim::systems::PosePublisher">
+        <publish_link_pose>false</publish_link_pose><publish_model_pose>true</publish_model_pose>
+        <use_pose_vector_msg>false</use_pose_vector_msg><update_frequency>30</update_frequency>
+      </plugin>
     </model>
   </world>
 </sdf>

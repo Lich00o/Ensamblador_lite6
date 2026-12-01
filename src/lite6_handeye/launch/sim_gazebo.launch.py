@@ -141,13 +141,12 @@ def _setup(context):
                              '/sim_depth/points@sensor_msgs/msg/PointCloud2[gz.msgs.PointCloudPacked',
                              *[f'/person_target/{j}@std_msgs/msg/Float64]gz.msgs.Double'
                                for j in person_joints],
-                             *([f'/world/{world_name}/dynamic_pose/info@tf2_msgs/msg/TFMessage[gz.msgs.Pose_V']
-                               if vacuum else []),
+                             *[f'{sim_vacuum.pose_topic(p)}@geometry_msgs/msg/PoseStamped[gz.msgs.Pose'
+                               for p in pieces],
                              *[f'{t}@std_msgs/msg/Empty]gz.msgs.Empty'
                                for p in pieces for t in sim_vacuum.topics(p)[:2]]])
     vacuum_node = Node(package='lite6_handeye', executable='sim_vacuum', name='sim_vacuum', output='screen',
-                       parameters=[{'use_sim_time': True, 'pieces': pieces,
-                                    'pose_topic': f'/world/{world_name}/dynamic_pose/info'}])
+                       parameters=[{'use_sim_time': True, 'pieces': pieces}])
 
     spawners = [Node(package='controller_manager', executable='spawner', output='screen',
                      arguments=[c, '--controller-manager', '/controller_manager'])
