@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import math
 import os
+import threading
+import time
 
 import cv2
 import numpy as np
@@ -58,25 +60,56 @@ class OrbbecUvcNode(Node):
         self.pub_img = self.create_publisher(Image, img_topic, 10)
         self.pub_info = self.create_publisher(CameraInfo, info_topic, 10)
 
-        self.cap = None
-        if os.path.exists(self.dev):
-            cap = cv2.VideoCapture(self.dev)
-            if cap.isOpened():
-                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-                cap.set(cv2.CAP_PROP_FPS, self.fps)
-                self.cap = cap
-                self.get_logger().info(f'Orbbec UVC abierto directamente en {self.dev} ({self.width}x{self.height})')
-
-        if self.cap is None:
-            self.get_logger().info(f'Usando puente UVC en vivo desde {self.fallback_file}')
-
-        # puente por archivo: sondear ~4x más rápido que la cámara y publicar solo cuadros nuevos y
-        # completos (ffmpeg reescribe el archivo en el lugar; leerlo a la misma frecuencia pierde cuadros)
         self._last_stamp = None
-        period = 1.0 / max(self.fps, 1.0)
-        self.timer = self.create_timer(period if self.cap is not None else period / 4.0, self._tick)
+        self._run = True
+        self.cap = self._open() if os.path.exists(self.dev) else None
+        if self.cap is not None:
+            self.get_logger().info(f'Orbbec UVC abierto directamente en {self.dev} ({self.width}x{self.height})')
+            # read() bloquea hasta el próximo cuadro: hilo propio en vez de timer (un timer a la misma
+            # frecuencia se desfasa de la cámara y deja cuadros viejos en el buffer del driver)
+            self._thread = threading.Thread(target=self._capture_loop, daemon=True)
+            self._thread.start()
+        else:
+            self.get_logger().info(f'Usando puente UVC en vivo desde {self.fallback_file}')
+            # puente por archivo: sondear ~4x más rápido que la cámara y publicar solo cuadros nuevos y
+            # completos (ffmpeg reescribe el archivo en el lugar; leerlo a la misma frecuencia pierde cuadros)
+            self.timer = self.create_timer(1.0 / max(self.fps, 1.0) / 4.0, self._tick)
+
+    def _open(self):
+        cap = cv2.VideoCapture(self.dev, cv2.CAP_V4L2)
+        if not cap.isOpened():
+            cap.release()
+            return None
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+        cap.set(cv2.CAP_PROP_FPS, self.fps)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)   # siempre el cuadro más nuevo
+        return cap
+
+    def _capture_loop(self):
+        fails = 0
+        while self._run and rclpy.ok():
+            if self.cap is not None:
+                ret, frame = self.cap.read()
+                if ret and frame is not None:
+                    fails = 0
+                    self._publish(frame)
+                    continue
+                fails += 1
+                if fails < 5:
+                    time.sleep(0.01)
+                    continue
+                # el cable se mueve con el brazo: si el USB se cae, reabrir cuando vuelva
+                self.get_logger().warn(f'{self.dev}: sin cuadros (¿USB desconectado?), reabriendo...')
+                self.cap.release()
+                self.cap = None
+            time.sleep(0.5)
+            if os.path.exists(self.dev):
+                self.cap = self._open()
+                if self.cap is not None:
+                    fails = 0
+                    self.get_logger().info(f'{self.dev}: reabierta')
 
     def _make_camera_info(self, w: int, h: int, stamp) -> CameraInfo:
         if self.intr is not None:
@@ -105,11 +138,7 @@ class OrbbecUvcNode(Node):
     def _tick(self):
         bgr = None
         mtime_ns = None
-        if self.cap is not None:
-            ret, frame = self.cap.read()
-            if ret and frame is not None:
-                bgr = frame
-        elif os.path.exists(self.fallback_file):
+        if os.path.exists(self.fallback_file):
             try:
                 st = os.stat(self.fallback_file)
                 stamp = (st.st_mtime_ns, st.st_size)
@@ -126,9 +155,10 @@ class OrbbecUvcNode(Node):
             except Exception:
                 bgr = None
 
-        if bgr is None:
-            return
+        if bgr is not None:
+            self._publish(bgr, mtime_ns)
 
+    def _publish(self, bgr, mtime_ns=None):
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         h, w = rgb.shape[:2]
         stamp = self.get_clock().now().to_msg()
@@ -157,6 +187,10 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
+        node._run = False
+        t = getattr(node, '_thread', None)
+        if t is not None:
+            t.join(timeout=1.0)
         if node.cap is not None:
             node.cap.release()
         node.destroy_node()

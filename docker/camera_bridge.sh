@@ -3,6 +3,8 @@
 # (montado como ~/.ros/lite6_handeye/) y orbbec_uvc lo publica en ROS. MJPEG 1280x720 a 30 fps.
 # Si la cámara se desconecta del USB (pasa con el cable moviéndose con el brazo), ffmpeg termina:
 # el bucle espera a que vuelva a aparecer y lo relanza. Uso: docker/camera_bridge.sh  (detener: Ctrl+C)
+# Solo hace falta si lite6_gpu se creó sin la cámara: docker/create_container.sh se la pasa directa
+# y orbbec_uvc la lee por V4L2 (30 fps, sin el JPEG intermedio). No correr ambos: se pelean el dispositivo.
 cd "$(dirname "$0")"
 DEV=${CAM_DEV:-/dev/v4l/by-id/usb-Sonix_Technology_Co.__Ltd._USB_2.0_Camera_SN0001-video-index0}
 [ -e "$DEV" ] || DEV=/dev/video0
