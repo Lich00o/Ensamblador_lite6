@@ -31,7 +31,7 @@ ARGS=(
   -p "watch_joints_deg:=[-5.0, -36.0, 25.0, -11.0, -29.0, -80.0]" -p cam_radius_nom:=0.22 -p cam_z_nom:=0.30
   -p "cam_radius_range_m:=[0.18, 0.28]" -p "cam_z_range_m:=[0.22, 0.40]"
   -p enable_motion:=${1:-false} -p move_to_watch_on_start:=${1:-false}
-  -p max_joint_vel_rad_s:=${2:-0.5} "${@:3}"
+  -p max_joint_vel_rad_s:=${2:-1.0} "${@:3}"
 )
 OVR=/tmp/pt_overrides.yaml
 python3 - "$OVR" "${ARGS[@]}" <<'PY'
