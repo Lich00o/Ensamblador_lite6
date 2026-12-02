@@ -68,7 +68,9 @@ class HandoverNode(Node):
         d('contact_nm', 1.5)          # desvío de par en J1-J3 (N·m) que cuenta como contacto
         d('contact_s', 0.05)          # corto: un empujón fuerte dispara la protección de colisión (err 31)
         d('wait_s', 60.0)
-        d('push_deg', 1.5)            # desplazamiento de cualquier articulación (°) que cuenta como empuje
+        d('push_deg', 0.2)            # desplazamiento (°) que cuenta como empuje: en reposo ~0.03°, empujando
+        #                               sube ~0.1°/s hasta que salta la protección del robot (~0.5°); el par
+        #                               casi no cambia antes de eso
         d('quiet_s', 0.8)             # s sin comandos del tracker antes de medir la base
         d('tracker_cmd_topic', '/lite6_traj_controller/joint_trajectory')
         d('retract_m', 0.08)
