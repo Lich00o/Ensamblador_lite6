@@ -9,10 +9,20 @@ DOM=${1:-43}
 # este script y quienes lo llamaron (pueden tener el mismo ROS_DOMAIN_ID): no matarlos
 SELF=" "; p=$$
 while [ "$p" -gt 1 ]; do SELF+="$p "; p=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null || echo 1); done
+# ¿p desciende de este script? (subshells y comandos propios heredan el mismo ROS_DOMAIN_ID)
+mine() {
+  local q=$1
+  while [ "$q" -gt 1 ]; do
+    [ "$q" = "$$" ] && return 0
+    q=$(awk '{print $4}' "/proc/$q/stat" 2>/dev/null || echo 1)
+  done
+  return 1
+}
 pids() {
   for p in $(pgrep -u "$(id -u)" .); do
     [[ "$SELF" == *" $p "* ]] && continue
-    tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qx "ROS_DOMAIN_ID=$DOM" && echo "$p"
+    { tr '\0' '\n' < "/proc/$p/environ"; } 2>/dev/null | grep -qx "ROS_DOMAIN_ID=$DOM" || continue
+    mine "$p" || echo "$p"
   done
 }
 P=$(pids)
