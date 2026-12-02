@@ -5,10 +5,11 @@ Secuencia (servicio ~/deliver, std_srvs/Trigger):
      recogida aprendida con el ArUco (zonas.yaml + foto de la zona vacía, detección por diferencia).
   2. Con el cubo en la ventosa va a la pose de vigilancia del tracker, activa `auto_select_target` (la
      persona más cercana) y reanuda el seguimiento: desde ahí el tracker mueve el brazo como siempre.
-  3. Cada vez que el brazo queda quieto mide la base de los pares J1-J3 (cambia con la pose). La persona
-     acerca la mano y aprieta el cubo contra la ventosa (no sujeta lo bastante para tirar):
-       - desvío > umbral/2: pausa el seguimiento (el brazo no se mueve contra la mano);
-       - desvío > umbral durante contact_s: apaga el vacío.
+  3. Cuando el tracker lleva quiet_s sin mandar comandos mide la base de pares J1-J3 y de posición (cambian
+     con la pose). La persona acerca la mano y aprieta el cubo contra la ventosa (no sujeta lo bastante para
+     tirar). Al empujar, el brazo cede: sin comandos del tracker, cualquier desplazamiento lo causa la persona.
+       - desvío de par > umbral/2 o desplazamiento > push_deg/2: pausa el seguimiento;
+       - desvío de par > umbral o desplazamiento > push_deg durante contact_s: apaga el vacío.
      Si el desvío se disipa sin entrega, reanuda el seguimiento.
   4. Pausa el seguimiento, retira la ventosa 8 cm hacia atrás y vuelve a la pose de observación de la zona
      de recogida. Sin entrega en wait_s devuelve el cubo a la zona.
@@ -36,6 +37,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from sensor_msgs.msg import CameraInfo, Image, JointState
 from std_msgs.msg import String
+from trajectory_msgs.msg import JointTrajectory
 from std_srvs.srv import SetBool, Trigger
 from trajectory_msgs.msg import JointTrajectoryPoint
 
@@ -65,8 +67,9 @@ class HandoverNode(Node):
         d('contact_nm', 1.5)          # desvío de par en J1-J3 (N·m) que cuenta como contacto
         d('contact_s', 0.2)
         d('wait_s', 60.0)
-        d('still_rad', 0.003)         # el brazo está quieto si ninguna articulación se movió más que esto ...
-        d('still_s', 0.6)             # ... en esta ventana
+        d('push_deg', 1.5)            # desplazamiento de cualquier articulación (°) que cuenta como empuje
+        d('quiet_s', 0.8)             # s sin comandos del tracker antes de medir la base
+        d('tracker_cmd_topic', '/lite6_traj_controller/joint_trajectory')
         d('retract_m', 0.08)
         d('joint_vel', 0.3)           # rad/s de los movimientos propios (pick, retirada)
         d('lin_speed', 0.02)          # m/s de las rectas
@@ -100,6 +103,9 @@ class HandoverNode(Node):
         t = P('tracker')
         self.set_tracking_cli = self.create_client(SetBool, t + '/set_tracking', callback_group=cb)
         self.tparams = self.create_client(SetParameters, t + '/set_parameters', callback_group=cb)
+        self.last_cmd = 0.0
+        self.create_subscription(JointTrajectory, P('tracker_cmd_topic'),
+                                 lambda m: setattr(self, 'last_cmd', time.monotonic()), 10, callback_group=cb)
         self.pub_state = self.create_publisher(String, '~/state', 10)
         self.busy = False
         self.create_service(Trigger, '~/deliver', self._on_deliver, callback_group=cb)
@@ -212,13 +218,6 @@ class HandoverNode(Node):
         raw, enc = image_to_numpy(self.img)
         return to_bgr(raw, enc)
 
-    def still(self):
-        w = self.window(self.P('still_s'))
-        if len(w) < 20 or w[-1][0] - w[0][0] < 0.8 * self.P('still_s'):
-            return False
-        qs = np.array([q for _, q, _ in w])
-        return float(np.max(qs.max(0) - qs.min(0))) < self.P('still_rad')
-
     # ------------------------------------------------------------------ secuencia
     def _on_deliver(self, req, res):
         if self.busy:
@@ -281,36 +280,43 @@ class HandoverNode(Node):
         self.set_tracking(True)
         self.log('siguiendo a la persona más cercana: acercá la mano y apretá la pieza contra la ventosa')
 
-        # 3) esperar el contacto con el brazo quieto
-        thr, t_end = self.P('contact_nm'), time.monotonic() + self.P('wait_s')
+        # 3) esperar el contacto
+        thr, push = self.P('contact_nm'), np.radians(self.P('push_deg'))
+        t_end = time.monotonic() + self.P('wait_s')
         base, t_over, t_calm, tracking, released = None, None, None, True, False
+        trace = []
         while time.monotonic() < t_end:
             time.sleep(0.02)
-            if not self.still():
-                if tracking:
-                    base, t_over = None, None         # se mueve: la base anterior ya no vale
+            quiet = time.monotonic() - self.last_cmd > self.P('quiet_s')
+            if tracking and not quiet:
+                base, t_over = None, None             # el tracker mueve el brazo: la base ya no vale
                 continue
-            w = self.window(0.5)
-            effs = np.array([e for _, _, e in w])
+            w = self.window(0.4)
+            if len(w) < 10:
+                continue
+            qs, effs = np.array([q for _, q, _ in w]), np.array([e for _, _, e in w])
             if base is None:
-                base = np.median(effs, axis=0)
+                base = (np.median(qs, axis=0), np.median(effs, axis=0))
                 continue
-            dev = float(np.max(np.abs(effs[-5:, :3].mean(0) - base[:3])))
-            if dev > thr / 2 and tracking:
+            de = float(np.max(np.abs(effs[-5:, :3].mean(0) - base[1][:3])))
+            dq = float(np.max(np.abs(qs[-5:].mean(0) - base[0])))
+            trace.append((time.monotonic(), de, np.degrees(dq), tracking))
+            if tracking and (de > thr / 2 or dq > push / 2):
                 self.set_tracking(False)              # una mano en la pieza: el brazo no se mueve más
                 tracking = False
-                self.log(f'contacto incipiente ({dev:.2f} N·m): seguimiento en pausa')
-            if dev > thr:
+                self.log(f'contacto incipiente (par {de:.2f} N·m, desplazamiento {np.degrees(dq):.1f}°): '
+                         'seguimiento en pausa')
+            if de > thr or dq > push:
                 t_over = t_over or time.monotonic()
                 if time.monotonic() - t_over >= self.P('contact_s'):
-                    self.log(f'contacto ({dev:.2f} N·m): suelto la pieza')
+                    self.log(f'contacto (par {de:.2f} N·m, desplazamiento {np.degrees(dq):.1f}°): suelto la pieza')
                     self.vacuum(False)
                     released = True
                     break
             else:
                 t_over = None
             if not tracking:
-                if dev < thr / 4:
+                if de < thr / 4 and dq < push / 4:
                     t_calm = t_calm or time.monotonic()
                     if time.monotonic() - t_calm > 3.0:
                         self.set_tracking(True)       # la mano se fue sin tomar la pieza
@@ -318,6 +324,8 @@ class HandoverNode(Node):
                         self.log('sin contacto: sigo a la persona')
                 else:
                     t_calm = None
+        if trace:
+            np.save(self.P('data_dir') + 'handover_trace.npy', np.array(trace, dtype=float))
 
         # 4) retirarse y volver
         self.set_tracking(False)
