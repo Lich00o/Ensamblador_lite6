@@ -12,9 +12,12 @@ pids=()
 cleanup() { for p in "${pids[@]}"; do pkill -INT -P "$p" 2>/dev/null; kill -INT "$p" 2>/dev/null; done; wait; }
 trap cleanup EXIT INT TERM
 
+# camera_roll_180: la cámara mira girada 180° (J6 + 180°) para que el conector del cable de la ventosa no
+# choque con el antebrazo al mirar hacia arriba (err 31 / 22 y sobrecalentamiento de J5 en la prueba real)
+ROLL=${ROLL:-true}
 bash "$DIR/pt_real.sh" true 1.5 -p move_to_watch_on_start:=false -p tracking_enabled:=false \
-  -p auto_select_target:=true > /tmp/person_tracker.log 2>&1 &
+  -p auto_select_target:=true -p camera_roll_180:=$ROLL > /tmp/person_tracker.log 2>&1 &
 pids+=($!)
-python3 -m lite6_handeye.handover_node --ros-args -r __node:=handover 2>&1 | tee /tmp/handover.log &
+python3 -m lite6_handeye.handover_node --ros-args -r __node:=handover -p camera_roll_180:=$ROLL 2>&1 | tee /tmp/handover.log &
 pids+=($!)
 wait

@@ -60,6 +60,7 @@ class HandoverNode(Node):
         d('data_dir', '/home/ubuntu/.ros/lite6_handeye/')
         d('tracker', '/person_tracker')
         d('watch_joints_deg', [-5.0, -36.0, 25.0, -11.0, -29.0, -80.0])   # la misma del tracker
+        d('camera_roll_180', False)   # igual que en el person_tracker: J6 + 180° en la pose de vigilancia
         d('tcp_offset_m', 0.071)
         d('table_z', 0.0)
         d('piece_size_m', 0.029)
@@ -81,6 +82,8 @@ class HandoverNode(Node):
         self.tcp, self.table_z, self.size = P('tcp_offset_m'), P('table_z'), P('piece_size_m')
         self.top = self.table_z + self.size
         self.watch = np.radians(P('watch_joints_deg'))
+        if P('camera_roll_180'):
+            self.watch[5] += np.pi if self.watch[5] < 0 else -np.pi
 
         D = P('data_dir')
         z = yaml.safe_load(open(D + 'zonas.yaml'))['recogida']

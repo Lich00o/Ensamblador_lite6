@@ -116,6 +116,10 @@ class PersonTrackerNode(Node):
         d('tracker_cmc', True)             # compensar el giro de la cámara (cinemática) en el tracker
         d('move_to_watch_on_start', True)
         d('watch_joints_deg', [0.0])       # pose de vigilancia (6 valores, grados); [0.0] = WATCH_JOINTS
+        d('camera_roll_180', False)        # mirar con la cámara girada 180° sobre su eje (J6 + 180°): el
+        #   conector del cable de la ventosa queda lejos del antebrazo al mirar hacia arriba. Se trabaja con
+        #   una cámara virtual (imagen rotada 180°, X con giro de 180° en z): la imagen se ve derecha y el
+        #   resto del seguimiento no cambia.
         d('control_period', 0.08)          # s entre comandos de seguimiento (~12.5 Hz)
         d('max_joint_vel_rad_s', 1.80)     # velocidad articular máxima en seguimiento
         d('max_joint_acc_rad_s2', 1.5)     # aceleración articular máxima (suavizado)
@@ -145,7 +149,8 @@ class PersonTrackerNode(Node):
         )
         if self.detector.net is not None:
             self.get_logger().info(f'Detector: {self.P("onnx_model")} ({self.detector.net_provider})')
-        self.X_eef_opt = self._load_initial_calibration()
+        self.roll180 = bool(self.P('camera_roll_180'))
+        self.X_eef_opt = self._virtual(self._load_initial_calibration())
         self.tf_calibrated_logged = False
 
         cb = ReentrantCallbackGroup()
@@ -203,6 +208,9 @@ class PersonTrackerNode(Node):
         wj = [float(v) for v in self.P('watch_joints_deg')]
         self.q_watch = (np.deg2rad(wj) if len(wj) == 6
                         else np.array(person_tracker.WATCH_JOINTS, dtype=float))
+        if self.roll180:
+            self.q_watch = self.q_watch.copy()
+            self.q_watch[5] += np.pi if self.q_watch[5] < 0 else -np.pi    # J6 dentro de ±180°
         T_cw = person_tracker.lite6_fk(self.q_watch) @ self.X_eef_opt
         self.az_watch = float(np.arctan2(T_cw[1, 3], T_cw[0, 3]))   # acimut de la cámara en vigilancia
 
@@ -259,7 +267,7 @@ class PersonTrackerNode(Node):
         try:
             tf = self.tf_buffer.lookup_transform(
                 self.eef_frame, self.optical_frame, Time())
-            self.X_eef_opt = T_from_ros_transform(tf.transform)
+            self.X_eef_opt = self._virtual(T_from_ros_transform(tf.transform))
             if not self.tf_calibrated_logged:
                 self.tf_calibrated_logged = True
                 self.get_logger().info(
@@ -275,9 +283,20 @@ class PersonTrackerNode(Node):
         except Exception:  # noqa: BLE001
             return person_tracker.lite6_fk(q_now)
 
+    def _virtual(self, X):
+        """Cámara virtual girada 180° sobre su eje óptico (camera_roll_180)."""
+        if not getattr(self, 'roll180', False) or X is None:
+            return X
+        return X @ np.diag([-1.0, -1.0, 1.0, 1.0])
+
     def _on_info(self, msg: CameraInfo):
+        K = np.asarray(msg.k, dtype=float).reshape(3, 3)
+        if self.roll180:                     # imagen rotada 180°: el centro óptico se refleja
+            K = K.copy()
+            K[0, 2] = msg.width - 1 - K[0, 2]
+            K[1, 2] = msg.height - 1 - K[1, 2]
         with self.lock:
-            self.K = np.asarray(msg.k, dtype=float).reshape(3, 3)
+            self.K = K
 
     def _on_js(self, msg: JointState):
         mapping = dict(zip(msg.name, msg.position))
@@ -510,6 +529,8 @@ class PersonTrackerNode(Node):
             bgr = to_bgr(raw, enc)
         except ValueError:
             return
+        if self.roll180:
+            bgr = cv2.rotate(bgr, cv2.ROTATE_180)
 
         self._update_tf_calibration()
         # pose de la cámara en el instante de captura (no la última): con el brazo girando, una pose
