@@ -144,3 +144,32 @@ def detect_cubes(bgr, T_base_opt, K, D, zone_center, zone_size, size, table_z=0.
         if res <= max_residual_px:
             out.append({'x': float(pose[0]), 'y': float(pose[1]), 'yaw': float(pose[2]), 'residual_px': res})
     return sorted(out, key=lambda d: (round(d['x'], 2), d['y']))
+
+
+def segment_diff(bgr, ref_bgr, roi, thr=22.0, w_light=0.35, min_area=400):
+    """Contornos de lo que cambió respecto de una foto de referencia de la zona vacía, tomada desde la
+    MISMA pose (funciona sobre fondos con textura, como un ArUco). En Lab se le da menos peso a la
+    luminosidad para no tomar sombras como pieza."""
+    a = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+    b = cv2.cvtColor(ref_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+    d = a - b
+    d[..., 0] *= w_light
+    dist = cv2.GaussianBlur(np.linalg.norm(d, axis=2), (5, 5), 0)
+    m = ((dist > thr) & (roi > 0)).astype(np.uint8) * 255
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+    cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    return [c.reshape(-1, 2).astype(np.float32) for c in cnts if cv2.contourArea(c) >= min_area], m
+
+
+def detect_cubes_diff(bgr, ref_bgr, T_base_opt, K, D, zone_center, zone_size, size, table_z=0.0,
+                      thr=22.0, max_residual_px=3.0):
+    """Como detect_cubes, pero segmentando por diferencia con la foto de la zona vacía."""
+    roi = zone_mask(bgr.shape, T_base_opt, K, D, zone_center, zone_size, table_z, margin=0.02)
+    cnts, _ = segment_diff(bgr, ref_bgr, roi, thr)
+    out = []
+    for c in cnts:
+        pose, res = fit_cube(c, size, T_base_opt, K, D, table_z)
+        if res <= max_residual_px:
+            out.append({'x': float(pose[0]), 'y': float(pose[1]), 'yaw': float(pose[2]), 'residual_px': res})
+    return sorted(out, key=lambda d: (round(d['x'], 2), d['y']))

@@ -529,3 +529,25 @@ def test_sim_camera_custom_intrinsics_and_distortion():
     assert float(cam.find('lens/intrinsics/cy').text) == 364.57
     assert float(cam.find('distortion/k1').text) == 0.114           # hermano de <lens>, no hijo
     assert np.isclose(float(cam.find('horizontal_fov').text), 2 * np.arctan(640 / 967.75))
+
+
+def test_piece_detector_diff_on_textured_background():
+    K = np.array([[967.75, 0, 632.4], [0, 966.4, 364.6], [0, 0, 1.0]])
+    D = np.zeros(5)
+    X = T_from_xyz_rpy([0.0131, -0.0726, 0.0411], np.deg2rad([0.5, -0.4, 180.0]))
+    T_base_opt = piece_detector.observe_eef_pose([0.276, 0.276], 0.20, X) @ X
+    ref = np.full((720, 1280, 3), 150, np.uint8)
+    for i in range(0, 1280, 60):                                  # damero blanco y negro (tipo ArUco)
+        for j in range(0, 720, 60):
+            if (i // 60 + j // 60) % 2:
+                ref[j:j + 60, i:i + 60] = 20
+    truth = (0.280, 0.272, np.radians(17.0))
+    img = ref.copy()
+    sil = piece_detector.cube_silhouette(truth, 0.03, T_base_opt, K, D)
+    cv2.fillConvexPoly(img, np.round(sil).astype(np.int32), (40, 150, 40))           # costados
+    top = piece_detector.project(piece_detector.cube_corners(truth, 0.03)[4:], T_base_opt, K, D)
+    cv2.fillConvexPoly(img, np.round(top).astype(np.int32), (60, 200, 60))           # cara superior
+    det = piece_detector.detect_cubes_diff(img, ref, T_base_opt, K, D, [0.276, 0.276], [0.08, 0.08], 0.03)
+    assert len(det) == 1
+    assert np.hypot(det[0]['x'] - truth[0], det[0]['y'] - truth[1]) < 0.5e-3
+    assert np.degrees(pick_place.yaw_error(det[0]['yaw'], truth[2])) < 1.0
