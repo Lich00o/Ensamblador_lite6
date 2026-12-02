@@ -81,3 +81,15 @@ error va a venir de la calibración hand-eye (hoy 1.93 mm) y de la detección po
 1. Detectar las piezas en la zona de recogida con la cámara (`piece_source` distinto de `sim`).
 2. Robot real: habilitar `set_vacuum_gripper` / `get_vacuum_gripper` en el driver (vienen en `false` en
    `xarm_api/config/xarm_params.yaml`), recalibrar hand-eye y fijar el marco de la mesa con un ChArUco.
+
+## Robot real (2026-12-02)
+
+| Paso | Resultado |
+|---|---|
+| Ventosa | `set_vacuum_gripper` con `sync=False` (con `sync=True` la orden queda en la cola de movimientos y no se ejecuta con el robot quieto). `get_vacuum_gripper` devuelve `ret=10` y, junto con `get_tgpio_digital`, disparó el error C19: no se usa (`verify_grasp: none`) |
+| Hand-eye | Recalibrado: 23/25 poses, 2.42 mm / 0.48° RMS. La calibración del 16/11 da 7.7 mm sobre las muestras nuevas: la cámara se había movido en el soporte |
+| Exactitud cámara → ventosa | `touch_test.py` sobre el ChArUco: 1.5–3.3 mm sin corrección, ≤ 0.35 mm con `xy_correction.yaml` (afín, 4 puntos, validada en un 5.º). Fuera de esa zona sin validar |
+| Zona de recogida | ArUco DICT_4X4_50 id 5 de 40 mm fijo, centro (276.2, 276.2) mm, con foto de referencia vacía (`zone_learn.py`, `zonas.yaml`) |
+| Detección del cubo verde | Diferencia con la foto vacía + ajuste de silueta: mejor con lado 29 mm (residuo ~4–5 px) |
+| Primer pick | `real_pick_test.py`: lo levantó 10 cm y lo devolvió a 0.3 mm de donde estaba |
+| Entrega a la persona | `handover_test.py`: persona más cercana a 0.7 m, giro hacia ella, tirón detectado con 5.07 N·m sobre la base de J1–J3 (umbral 1.5), vacío apagado y retirada |
