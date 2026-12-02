@@ -49,6 +49,7 @@ setup(
             'orbbec_uvc = lite6_handeye.orbbec_uvc_node:main',
             'sim_vacuum = lite6_handeye.sim_vacuum_node:main',
             'pick_place = lite6_handeye.pick_place_node:main',
+            'handover = lite6_handeye.handover_node:main',
             'import_person_usd = lite6_handeye.usd_person:main',
             'generate_board = lite6_handeye.cli:generate_board',
             'solve_offline = lite6_handeye.cli:solve_offline',
