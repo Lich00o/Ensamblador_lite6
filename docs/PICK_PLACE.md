@@ -110,3 +110,29 @@ nodo `handover`; `ros2 service call /handover/deliver std_srvs/srv/Trigger` lanz
 Validación: 6 entregas completas sin error del robot con la cámara girada (cubos rojo, verde y azul),
 45-57 s cada una. Sensibilidad de colisión del robot en 2 (en tiempo de ejecución, vuelve a 3 al apagarlo).
 
+### Altura de la pieza y pilas (2026-12-02)
+
+Con el lado conocido (29 mm), el ajuste de silueta con alto libre (`fit_height`, prisma apoyado en la mesa)
+estima la altura: la cara de arriba se ve más grande cuanto más cerca está de la cámara.
+
+| Vista | Pila de 2 (58 mm) | Cubos (redondeo) |
+|---|---|---|
+| Observación, cámara a 0.20 m, en diagonal | 54.6 mm | 2 ✅ |
+| Cámara a 0.30 m | 43.0 mm | 1 ❌ (de lejos la escala casi no cambia) |
+| Cerca, cámara a 0.18 m justo encima | 54.3-55.5 mm | 2 ✅ |
+
+Siempre ~3.5 mm (6 %) de menos: error sistemático (probablemente la z de la calibración). Por eso se agarra a
+`n cubos x lado`. Flujo en `handover`: vista amplia (ubica piezas, tolera 2x residuo) -> cámara a
+`near_view_m` (0.18) justo encima -> alto con solo el tono del centro (`dominant_hue`, ±15; el cubo de arriba
+de una pila de colores algo corrida) y `min_sat` 120 (sin foto de referencia) -> agarre a n x 29 mm.
+
+- `stack_pick_test.py`: agarró el cubo de arriba de una pila (azul sobre verde), lo levantó y lo devolvió
+  (la pila se movió 0.5 mm).
+- `height_test.py [--altura h] [--cerca h]`: mide alturas sin agarrar.
+- Entregas desde la pila con `handover`: cubo azul (54.5 mm -> 2) y rojo (55.5 mm -> 2), ambas completas.
+
+**Pendiente (2026-12-02):** la entrega siguiente abortó ("de cerca no veo la pieza"): el cubo verde estaba
+pegado a la cinta verde del marco (mismo tono ~80, S > 120) y de cerca la mancha los une (residuo 23 px).
+Opciones: quitar/cambiar esa cinta, o al medir de cerca quedarse con la componente que contiene el centro y
+recortarla con la silueta esperada. La foto de referencia de la vista amplia sí descarta la cinta.
+
