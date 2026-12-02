@@ -518,3 +518,14 @@ def test_piece_detector_recovers_cube_poses_from_topdown_view():
         d = min(det, key=lambda d: np.hypot(d['x'] - x, d['y'] - y))
         assert np.hypot(d['x'] - x, d['y'] - y) < 0.5e-3
         assert np.degrees(pick_place.yaw_error(d['yaw'], yaw)) < 1.0
+
+
+def test_sim_camera_custom_intrinsics_and_distortion():
+    from lite6_handeye import sim_camera
+    intr = {'fx': 967.75, 'fy': 966.37, 'cx': 632.44, 'cy': 364.57, 'dist': [0.114, -0.198, 0.0, 0.0, 0.0]}
+    s = sim_camera.urdf_snippet(np.eye(4), intrinsics=intr)
+    cam = ET.fromstring(f'<robot>{s}</robot>').find("gazebo/sensor[@name='sim_camera']/camera")
+    assert float(cam.find('lens/intrinsics/fx').text) == 967.75
+    assert float(cam.find('lens/intrinsics/cy').text) == 364.57
+    assert float(cam.find('distortion/k1').text) == 0.114           # hermano de <lens>, no hijo
+    assert np.isclose(float(cam.find('horizontal_fov').text), 2 * np.arctan(640 / 967.75))

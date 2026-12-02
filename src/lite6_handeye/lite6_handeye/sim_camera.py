@@ -68,8 +68,21 @@ def body_snippet(mesh_uri, parent='link_eef', link='camera_body'):
 def urdf_snippet(T_eef_link, parent='link_eef', width=1280, height=720, hfov=1.5, rate=15.0,
                  image_noise=0.005, topic='sim_camera', optical_frame='sim_camera_optical_frame',
                  depth_topic='sim_depth', depth_width=640, depth_height=360, depth_rate=5.0,
-                 depth_hfov=None):
+                 depth_hfov=None, intrinsics=None):
+    """intrinsics (opcional): {'fx', 'fy', 'cx', 'cy'} y, si se quiere simular la lente,
+    'dist': [k1, k2, p1, p2, k3] (orden OpenCV) para la cámara RGB. Sin intrinsics: pinhole ideal con
+    hfov y el punto principal en el centro."""
     xyz = ' '.join(f'{v:.6f}' for v in T_eef_link[:3, 3])
+    lens = ''
+    if intrinsics:
+        i = intrinsics
+        hfov = 2.0 * np.arctan(width / (2.0 * i['fx']))
+        lens = (f"<lens><intrinsics><fx>{i['fx']}</fx><fy>{i['fy']}</fy><cx>{i['cx']}</cx>"
+                f"<cy>{i['cy']}</cy><s>0</s></intrinsics></lens>")
+        if i.get('dist') is not None:
+            k1, k2, p1, p2, k3 = (list(i['dist']) + [0.0] * 5)[:5]
+            lens += (f"<distortion><k1>{k1}</k1><k2>{k2}</k2><k3>{k3}</k3><p1>{p1}</p1><p2>{p2}</p2>"
+                     f"<center>{i['cx'] / width} {i['cy'] / height}</center></distortion>")
     rpy = ' '.join(f'{v:.6f}' for v in Rotation.from_matrix(T_eef_link[:3, :3]).as_euler('xyz'))
     depth_hfov = hfov if depth_hfov is None else depth_hfov
     return f"""
@@ -92,6 +105,7 @@ def urdf_snippet(T_eef_link, parent='link_eef', width=1280, height=720, hfov=1.5
         <horizontal_fov>{hfov}</horizontal_fov>
         <image><width>{width}</width><height>{height}</height><format>R8G8B8</format></image>
         <clip><near>0.05</near><far>3.0</far></clip>
+        {lens}
         <noise><type>gaussian</type><mean>0.0</mean><stddev>{image_noise}</stddev></noise>
         <depth_camera><clip><near>0.1</near><far>3.0</far></clip></depth_camera>
       </camera>

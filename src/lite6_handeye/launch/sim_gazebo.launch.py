@@ -27,6 +27,7 @@ from launch_ros.actions import Node
 from lite6_handeye import calib_io, sim_camera, sim_vacuum, usd_person
 from lite6_handeye.launch_utils import node_params
 from lite6_handeye.presets import CAMERAS
+from lite6_handeye.transforms import inv_T
 
 READY = [0.0, 0.2, 1.0, 0.0, 0.8, 0.0]
 
@@ -46,6 +47,17 @@ def _setup(context):
         'x_prior_xyz_rpy', [0.0, -0.06, 0.04, 0.0, 0.0, 0.0])
     err = [float(v) for v in g('cam_error').split()]
     X_true, T_eef_link = sim_camera.true_transforms(prior, err)
+    if g('camera_x').strip():
+        # cámara montada exactamente como dice una calibración (p. ej. la del robot real)
+        X_true = calib_io.tf_dict_to_T(calib_io.load_result(os.path.expanduser(g('camera_x')))['eef_to_optical'])
+        T_eef_link = X_true @ inv_T(sim_camera.T_LINK_OPTICAL)
+    intrinsics = None
+    if g('camera_intrinsics').strip():
+        with open(os.path.expanduser(g('camera_intrinsics'))) as f:
+            ci = yaml.safe_load(f)
+        k = ci['camera_matrix']
+        intrinsics = {'fx': k[0], 'fy': k[4], 'cx': k[2], 'cy': k[5],
+                      'dist': ci.get('distortion') if g('camera_distortion') == 'true' else None}
     calib_io.save_ground_truth(g('ground_truth_file'), X_true, T_eef_link, {
         'robot_effector_frame': 'link_eef', 'camera_root_frame': cam['camera_root_frame'],
         'optical_frame': cam['optical_frame']})
@@ -71,7 +83,7 @@ def _setup(context):
         moveit_config.robot_description['robot_description'],
         sim_camera.body_snippet('file://' + os.path.join(meshes, 'orbbec_astra_pro_plus.stl'))
         + sim_camera.urdf_snippet(T_eef_link, topic='sim_camera', optical_frame=cam['optical_frame'],
-                                  **spec)
+                                  intrinsics=intrinsics, **spec)
         # control de posición: el robot no siente la gravedad (en pick_place.sdf sí las piezas)
         + ''.join(f'<gazebo reference="{ln}"><gravity>false</gravity></gazebo>'
                   for ln in ('link_base', 'link1', 'link2', 'link3', 'link4', 'link5', 'link6')))
@@ -207,6 +219,14 @@ def generate_launch_description():
                               default_value=os.path.expanduser('~/.ros/lite6_handeye/sim_ground_truth.yaml')),
         # astra_pro_plus: FOV y rango de profundidad del datasheet; generic: cámara anterior (H 86°)
         DeclareLaunchArgument('camera_model', default_value='astra_pro_plus'),
+        # Óptica como la del robot real (vacío = cámara ideal con X = CAD + cam_error):
+        DeclareLaunchArgument('camera_x', default_value='',
+                              description='Calibración (eef_to_optical) que define dónde va la cámara, '
+                                          'p. ej. ~/.ros/lite6_handeye/lite6_zed_calib.yaml'),
+        DeclareLaunchArgument('camera_intrinsics', default_value='',
+                              description='Intrínsecos de la cámara RGB, p. ej. ~/.ros/lite6_handeye/orbbec_intrinsics.yaml'),
+        DeclareLaunchArgument('camera_distortion', default_value='false',
+                              description='true: simular también la distorsión de camera_intrinsics'),
         DeclareLaunchArgument(
             'person_usd', default_value='',
             description='Ruta a archivo .usd/.usda/.usdc/.usdz de persona (vacío: auto en ~/.ros/lite6_handeye/person_usd/)'),
