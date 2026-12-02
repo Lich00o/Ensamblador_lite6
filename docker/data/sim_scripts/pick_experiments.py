@@ -59,7 +59,7 @@ def randomize():
         if min(np.linalg.norm(xy[i] - xy[j]) for i in range(3) for j in range(i + 1, 3)) >= 0.045:
             break
     for i, ((x, y), a) in enumerate(zip(xy, rng.uniform(-np.pi, np.pi, 3))):
-        req = (f'name: "cube_{i + 1}", position: {{x: {0.28 + x:.4f}, y: {y:.4f}, z: 0.0155}}, '
+        req = (f'name: "cube_{i + 1}", position: {{x: {0.28 + x:.4f}, y: {y:.4f}, z: 0.0105}}, '
                f'orientation: {{z: {np.sin(a / 2):.5f}, w: {np.cos(a / 2):.5f}}}')
         subprocess.run(['gz', 'service', '-s', '/world/pick_place/set_pose', '--reqtype', 'gz.msgs.Pose',
                         '--reptype', 'gz.msgs.Boolean', '--timeout', '2000', '--req', req],

@@ -54,7 +54,7 @@ handeye_auto_calibrator:
     use_board_pose_base: false
     board_pose_base: [0.225, 0.105, 0.0, 3.14159265, 0.0, 0.0]
     table.add: true
-    table.z: 0.0                # superficie de la mesa en link_base
+    table.z: -0.005             # superficie de la mesa en link_base (la base va sobre una placa de 5 mm)
     table.center_x: 0.3
     table.center_y: 0.0
     table.size_x: 1.2
@@ -115,7 +115,7 @@ person_tracker:
 pick_place:
   ros__parameters:
     table.size: [0.80, 0.80]
-    table.z: 0.0                      # superficie de la mesa en link_base
+    table.z: -0.005                   # superficie de la mesa en link_base: la base va sobre una placa metálica de 5 mm
     tcp_offset_m: 0.071               # link_eef -> punta de la ventosa (disco 10 mm + ventosa Lite 61 mm)
     zone.pick.center: [0.28, 0.0]     # recogida (verde): la persona deja la pieza
     zone.pick.size: [0.12, 0.12]

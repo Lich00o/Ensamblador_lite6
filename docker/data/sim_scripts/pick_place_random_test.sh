@@ -40,7 +40,7 @@ EOF
 )
   for i in 0 1 2; do
     gz service -s /world/pick_place/set_pose --reqtype gz.msgs.Pose --reptype gz.msgs.Boolean --timeout 2000 \
-      --req "name: \"cube_$((i + 1))\", position: {x: ${P[$((4 * i))]}, y: ${P[$((4 * i + 1))]}, z: 0.0155}, orientation: {z: ${P[$((4 * i + 2))]}, w: ${P[$((4 * i + 3))]}}" >/dev/null
+      --req "name: \"cube_$((i + 1))\", position: {x: ${P[$((4 * i))]}, y: ${P[$((4 * i + 1))]}, z: 0.0105}, orientation: {z: ${P[$((4 * i + 2))]}, w: ${P[$((4 * i + 3))]}}" >/dev/null
   done
   sleep 2
   echo "== $(date +%T) prueba $t: $(timeout 600 ros2 service call /pick_place/run std_srvs/srv/Trigger | grep -oE "message='[^']*" | cut -c10-)"

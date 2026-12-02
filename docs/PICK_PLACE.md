@@ -5,8 +5,9 @@ robot real.
 
 ## Mesa y zonas
 
-Mesa de 80 × 80 cm con el Lite 6 en el centro. Marco de la mesa = `link_base`; +X es el lado de la
-persona. Las coordenadas están en `config/lite6_handeye.yaml` (sección `pick_place`) y en el mundo
+Mesa de 80 × 80 cm con el Lite 6 en el centro, sobre una placa metálica de 5 mm: la superficie de
+la mesa queda en z = −0.005 m de `link_base` (`table.z`). Marco de la mesa = `link_base`; +X es el
+lado de la persona. Las coordenadas están en `config/lite6_handeye.yaml` (sección `pick_place`) y en el mundo
 `sim/worlds/pick_place.sdf`.
 
 | Zona | Centro (m) | Tamaño | Color en la sim |
