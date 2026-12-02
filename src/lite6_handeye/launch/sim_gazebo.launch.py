@@ -69,9 +69,9 @@ def _setup(context):
         # 200 Hz (xarm_gazebo usa 1000): /tf a 1000 Hz satura los listeners de TF en Python
         update_rate=200,
         use_sim_time=True, robot_type='lite')
-    # gz_ros2_control sigue la posición con una velocidad = ganancia * error (0.1 por defecto); las
-    # articulaciones de xarm_description tienen friction="1.0" y con esa ganancia el brazo se frenaba
-    # 0.6-12° antes del destino (abortos por goal_time_tolerance). El servo real no tiene ese problema.
+    # gz_ros2_control sigue la posición con una velocidad = ganancia * error (0.1 por defecto: el error
+    # se corrige con una constante de tiempo de 10 s y el controlador da 0.5 s de goal_time). Con 10,
+    # 0.1 s. Va junto con el rozamiento realista de más abajo (<dynamics>).
     with open(ros2_control_params) as f:
         rc = yaml.safe_load(f)
     rc.setdefault('/**', {}).setdefault('ros__parameters', {})['position_proportional_gain'] = 10.0
@@ -103,6 +103,13 @@ def _setup(context):
         desc = sim_camera.inject(desc, sim_vacuum.urdf_snippet('file://' + os.path.join(
             get_package_share_directory('xarm_description'),
             'meshes', 'vacuum_gripper', 'lite', 'visual', 'vacuum_gripper_lite.dae'), pieces))
+    # xarm_description da a cada articulación damping 1.0 y friction 1.0: en J4/J6, con 1.364 N·m de
+    # par máximo, quedan 0.364 N·m y la muñeca no pasa de ~0.36 rad/s (el Lite 6 real gira ~3 rad/s).
+    # Las trayectorias se atrasaban y abortaban por goal_time_tolerance con J6 a 3-13° del destino.
+    n_dyn = desc.count('<dynamics damping="1.0" friction="1.0"/>')
+    desc = desc.replace('<dynamics damping="1.0" friction="1.0"/>', '<dynamics damping="0.1" friction="0.0"/>')
+    if n_dyn != 6:
+        print(f'[sim_gazebo] aviso: se esperaban 6 <dynamics> de xarm_description y hay {n_dyn}')
     moveit_config.robot_description['robot_description'] = desc
     srdf = moveit_config.robot_description_semantic['robot_description_semantic']
     moveit_config.robot_description_semantic['robot_description_semantic'] = sim_camera.inject(
