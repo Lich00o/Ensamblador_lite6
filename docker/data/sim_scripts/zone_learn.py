@@ -104,7 +104,10 @@ def grab():
 def find_marker(bgr):
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     dic = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, a.dict))
-    corners, ids, _ = cv2.aruco.ArucoDetector(dic, cv2.aruco.DetectorParameters()).detectMarkers(gray)
+    if hasattr(cv2.aruco, 'ArucoDetector'):          # OpenCV >= 4.7
+        corners, ids, _ = cv2.aruco.ArucoDetector(dic, cv2.aruco.DetectorParameters()).detectMarkers(gray)
+    else:                                            # OpenCV 4.6 (contenedor)
+        corners, ids, _ = cv2.aruco.detectMarkers(gray, dic)
     if ids is None:
         return None
     crit = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.01)
