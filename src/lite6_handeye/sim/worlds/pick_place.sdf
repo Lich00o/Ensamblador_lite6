@@ -1,14 +1,13 @@
 <?xml version="1.0"?>
-<!-- Mundo de pick & place: mesa de 80 x 80 cm con el Lite 6 en el centro (link_base en el origen).
-     La base apoya en una placa metálica de 5 mm: la superficie de la mesa queda en z = -0.005
-     (table.z en lite6_handeye.yaml). +X = lado de la persona.
-     Zonas (marcas visuales sobre la mesa, mismas coordenadas que workbench en lite6_handeye.yaml):
-       recogida  (0.28,  0.00) 12 x 12 cm, verde
-       armado    (0.00,  0.28) 12 x 12 cm, azul
-       descarte  (0.00, -0.28) 10 x 10 cm, rojo
-     Alcance con la ventosa vertical: radio 0.10-0.425 m (IK); las esquinas (0.57 m) quedan fuera.
-     Gravedad real para que las piezas se apoyen; el robot la tiene desactivada por link
-     (control de posición, igual que handeye_table.sdf). -->
+<!-- Mundo de pick & place: copia del frente de la mesa real (mapa del barrido del 2026-12-02).
+     Mesa de 80 x 80 cm cubierta por la placa metálica de 5 mm sobre la que apoya la base: la
+     superficie de trabajo es la cara de la placa, z = 0 en link_base. +X = lado de la persona.
+     Medido en la mesa real (mm, link_base):
+       ChArUco 5x7 de 30 mm   centro (296, -4), giro 0.7°
+       recogida (cinta verde) x 210-330, y 165-310  -> centro (270, 237.5), 120 x 145
+       armado   (cinta clara) x 210-320, y -300..-160 -> centro (265, -230), 110 x 140
+     Mismas zonas en lite6_handeye.yaml (pick_place). Alcance con la ventosa vertical: 0.10-0.425 m.
+     Gravedad real para las piezas; el robot la tiene desactivada por link (control de posición). -->
 <sdf version="1.9">
   <world name="pick_place">
     <physics name="1ms" type="ignored">
@@ -46,92 +45,50 @@
       </link>
     </model>
 
+    <!-- Mesa + placa metálica de 5 mm que la cubre: cara superior en z = 0 -->
     <model name="table">
       <static>true</static>
-      <pose>0 0 -0.030 0 0 0</pose>
+      <pose>0 0 -0.025 0 0 0</pose>
       <link name="link">
         <collision name="c">
           <geometry><box><size>0.8 0.8 0.05</size></box></geometry>
-          <surface><friction><ode><mu>0.8</mu><mu2>0.8</mu2></ode></friction></surface>
+          <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface>
         </collision>
         <visual name="v"><geometry><box><size>0.8 0.8 0.05</size></box></geometry>
-          <material><diffuse>0.62 0.52 0.40 1</diffuse><specular>0.05 0.05 0.05 1</specular></material></visual>
+          <material><diffuse>0.62 0.64 0.66 1</diffuse><specular>0.5 0.5 0.5 1</specular></material></visual>
       </link>
     </model>
 
-    <!-- Placa metálica de 5 mm bajo la base (20 x 20 cm aproximado: ajustar a la real) -->
-    <model name="base_plate">
-      <static>true</static>
-      <pose>0 0 -0.0025 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>0.20 0.20 0.005</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.20 0.20 0.005</size></box></geometry>
-          <material><diffuse>0.55 0.57 0.60 1</diffuse><specular>0.4 0.4 0.4 1</specular></material></visual>
-      </link>
-    </model>
+    <!-- ChArUco fijo, como en la mesa real (centro (0.296, -0.004), giro 0.7°) -->
+    <include>
+      <uri>model://charuco_board</uri>
+      <name>charuco_board</name>
+      <pose>0.296 -0.004 0.0005 0 0 0.0122</pose>
+    </include>
 
-    <!-- Zonas: solo visuales, 0.5 mm sobre la mesa -->
+    <!-- Zonas marcadas con cinta de ~18 mm (solo visuales, 0.5 mm sobre la mesa): adentro queda la
+         placa. lite6_handeye.yaml usa el interior del marco como zona de trabajo. -->
     <model name="zone_pick">
       <static>true</static>
-      <pose>0.28 0 -0.0045 0 0 0</pose>
-      <link name="link"><visual name="v"><geometry><box><size>0.12 0.12 0.001</size></box></geometry>
-        <material><diffuse>0.30 0.70 0.35 1</diffuse></material></visual></link>
+      <pose>0.27 0.2375 0.0005 0 0 0</pose>
+      <link name="link"><visual name="v0"><pose>0.0000 0.0635 0 0 0 0</pose><geometry><box><size>0.1200 0.0180 0.001</size></box></geometry><material><diffuse>0.20 0.62 0.25 1</diffuse></material></visual><visual name="v1"><pose>0.0000 -0.0635 0 0 0 0</pose><geometry><box><size>0.1200 0.0180 0.001</size></box></geometry><material><diffuse>0.20 0.62 0.25 1</diffuse></material></visual><visual name="v2"><pose>0.0510 0.0000 0 0 0 0</pose><geometry><box><size>0.0180 0.1090 0.001</size></box></geometry><material><diffuse>0.20 0.62 0.25 1</diffuse></material></visual><visual name="v3"><pose>-0.0510 0.0000 0 0 0 0</pose><geometry><box><size>0.0180 0.1090 0.001</size></box></geometry><material><diffuse>0.20 0.62 0.25 1</diffuse></material></visual></link>
     </model>
     <model name="zone_assembly">
       <static>true</static>
-      <pose>0 0.28 -0.0045 0 0 0</pose>
-      <link name="link"><visual name="v"><geometry><box><size>0.12 0.12 0.001</size></box></geometry>
-        <material><diffuse>0.30 0.45 0.80 1</diffuse></material></visual></link>
-    </model>
-    <model name="zone_discard">
-      <static>true</static>
-      <pose>0 -0.28 -0.0045 0 0 0</pose>
-      <link name="link"><visual name="v"><geometry><box><size>0.10 0.10 0.001</size></box></geometry>
-        <material><diffuse>0.80 0.30 0.30 1</diffuse></material></visual></link>
+      <pose>0.265 -0.23 0.0005 0 0 0</pose>
+      <link name="link"><visual name="v0"><pose>0.0000 0.0610 0 0 0 0</pose><geometry><box><size>0.1100 0.0180 0.001</size></box></geometry><material><diffuse>0.88 0.86 0.78 1</diffuse></material></visual><visual name="v1"><pose>0.0000 -0.0610 0 0 0 0</pose><geometry><box><size>0.1100 0.0180 0.001</size></box></geometry><material><diffuse>0.88 0.86 0.78 1</diffuse></material></visual><visual name="v2"><pose>0.0460 0.0000 0 0 0 0</pose><geometry><box><size>0.0180 0.1040 0.001</size></box></geometry><material><diffuse>0.88 0.86 0.78 1</diffuse></material></visual><visual name="v3"><pose>-0.0460 0.0000 0 0 0 0</pose><geometry><box><size>0.0180 0.1040 0.001</size></box></geometry><material><diffuse>0.88 0.86 0.78 1</diffuse></material></visual></link>
     </model>
 
-    <!-- Cubos de 30 mm, 25 g (PLA) en la zona de recogida -->
+    <!-- Cubo verde de 30 mm, 25 g (PLA), en la zona de recogida -->
     <model name="cube_1">
-      <pose>0.25 -0.035 0.010 0 0 0.20</pose>
+      <pose>0.270 0.2375 0.015 0 0 0.30</pose>
       <link name="link">
         <inertial><mass>0.025</mass>
           <inertia><ixx>3.75e-6</ixx><iyy>3.75e-6</iyy><izz>3.75e-6</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia></inertial>
         <collision name="c"><geometry><box><size>0.03 0.03 0.03</size></box></geometry>
-          <surface><friction><ode><mu>0.8</mu><mu2>0.8</mu2></ode></friction></surface></collision>
+          <surface><friction><ode><mu>0.6</mu><mu2>0.6</mu2></ode></friction></surface></collision>
         <visual name="v"><geometry><box><size>0.03 0.03 0.03</size></box></geometry>
-          <material><diffuse>0.90 0.75 0.10 1</diffuse></material></visual>
-      </link>
-      <!-- pose de la pieza en /model/<nombre>/pose (sim_vacuum la lee por el puente) -->
-      <plugin filename="gz-sim-pose-publisher-system" name="gz::sim::systems::PosePublisher">
-        <publish_link_pose>false</publish_link_pose><publish_model_pose>true</publish_model_pose>
-        <use_pose_vector_msg>false</use_pose_vector_msg><update_frequency>30</update_frequency>
-      </plugin>
-    </model>
-    <model name="cube_2">
-      <pose>0.31 0.0 0.010 0 0 -0.35</pose>
-      <link name="link">
-        <inertial><mass>0.025</mass>
-          <inertia><ixx>3.75e-6</ixx><iyy>3.75e-6</iyy><izz>3.75e-6</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia></inertial>
-        <collision name="c"><geometry><box><size>0.03 0.03 0.03</size></box></geometry>
-          <surface><friction><ode><mu>0.8</mu><mu2>0.8</mu2></ode></friction></surface></collision>
-        <visual name="v"><geometry><box><size>0.03 0.03 0.03</size></box></geometry>
-          <material><diffuse>0.85 0.25 0.20 1</diffuse></material></visual>
-      </link>
-      <!-- pose de la pieza en /model/<nombre>/pose (sim_vacuum la lee por el puente) -->
-      <plugin filename="gz-sim-pose-publisher-system" name="gz::sim::systems::PosePublisher">
-        <publish_link_pose>false</publish_link_pose><publish_model_pose>true</publish_model_pose>
-        <use_pose_vector_msg>false</use_pose_vector_msg><update_frequency>30</update_frequency>
-      </plugin>
-    </model>
-    <model name="cube_3">
-      <pose>0.25 0.04 0.010 0 0 0.60</pose>
-      <link name="link">
-        <inertial><mass>0.025</mass>
-          <inertia><ixx>3.75e-6</ixx><iyy>3.75e-6</iyy><izz>3.75e-6</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia></inertial>
-        <collision name="c"><geometry><box><size>0.03 0.03 0.03</size></box></geometry>
-          <surface><friction><ode><mu>0.8</mu><mu2>0.8</mu2></ode></friction></surface></collision>
-        <visual name="v"><geometry><box><size>0.03 0.03 0.03</size></box></geometry>
-          <material><diffuse>0.20 0.55 0.85 1</diffuse></material></visual>
+          <material><diffuse>0.15 0.65 0.20 1</diffuse></material></visual>
       </link>
       <!-- pose de la pieza en /model/<nombre>/pose (sim_vacuum la lee por el puente) -->
       <plugin filename="gz-sim-pose-publisher-system" name="gz::sim::systems::PosePublisher">

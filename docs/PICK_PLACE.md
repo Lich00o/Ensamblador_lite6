@@ -5,18 +5,21 @@ robot real.
 
 ## Mesa y zonas
 
-Mesa de 80 × 80 cm con el Lite 6 en el centro, sobre una placa metálica de 5 mm: la superficie de
-la mesa queda en z = −0.005 m de `link_base` (`table.z`). Marco de la mesa = `link_base`; +X es el
-lado de la persona. Las coordenadas están en `config/lite6_handeye.yaml` (sección `pick_place`) y en el mundo
+Mesa de 80 × 80 cm con el Lite 6 en el centro, cubierta por la placa metálica de 5 mm sobre la que
+apoya la base: la superficie de trabajo es la cara de la placa, **z = 0 en `link_base`** (verificado con
+el ChArUco). +X es el lado de la persona y por ahora se trabaja solo en el frente. Las zonas son los
+marcos de cinta de la mesa real, medidos el 2026-12-02 con un barrido de la cámara (mapa a escala en
+`docker/data/mapa_mesa.png`). Están en `config/lite6_handeye.yaml` (sección `pick_place`) y en el mundo
 `sim/worlds/pick_place.sdf`.
 
-| Zona | Centro (m) | Tamaño | Color en la sim |
+| Elemento | Centro (mm) | Marco exterior | Zona de trabajo (interior) |
 |---|---|---|---|
-| Recogida | (0.28, 0.00) | 12 × 12 cm | verde |
-| Armado | (0.00, 0.28) | 12 × 12 cm | azul |
-| Descarte | (0.00, −0.28) | 10 × 10 cm | rojo |
+| Recogida (cinta verde) | (270, 237.5) | x 210–330, y 165–310 | 84 × 109 mm |
+| Armado (cinta clara) | (265, −230) | x 210–320, y −300…−160 | 74 × 104 mm |
+| ChArUco 5×7 de 30 mm (fijo) | (296, −4), giro 0.7° | x 220–373, y −107…102 | — |
 
-Alcance con la ventosa vertical: radio de 0.10 a 0.425 m (IK). Las esquinas de la mesa quedan fuera.
+Alcance con la ventosa vertical: radio de 0.10 a 0.425 m (IK). En la simulación hay un cubo verde de
+30 mm en la zona de recogida.
 
 ## Ventosa
 

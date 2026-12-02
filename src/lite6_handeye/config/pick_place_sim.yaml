@@ -11,3 +11,4 @@ pick_place:
     image_topic: /sim_camera/image
     camera_info_topic: /sim_camera/camera_info
     verify_grasp: vacuum              # sim_vacuum responde get_vacuum_gripper
+    pieces: ['cube_1']                # el mundo pick_place.sdf tiene un solo cubo (verde)

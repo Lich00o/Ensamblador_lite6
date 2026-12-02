@@ -54,7 +54,7 @@ handeye_auto_calibrator:
     use_board_pose_base: false
     board_pose_base: [0.225, 0.105, 0.0, 3.14159265, 0.0, 0.0]
     table.add: true
-    table.z: -0.005             # superficie de la mesa en link_base (la base va sobre una placa de 5 mm)
+    table.z: 0.0                # cara de la placa metálica que cubre la mesa (la base apoya en ella)
     table.center_x: 0.0         # mesa real: 80 x 80 cm con el Lite 6 en el centro
     table.center_y: 0.0
     table.size_x: 0.8
@@ -109,19 +109,20 @@ person_tracker:
     lost_timeout: 5.0
     publish_debug_image: true
 
-# Mesa de trabajo 80 x 80 cm con el Lite 6 en el centro (marco workbench = link_base por ahora;
-# en el robot real lo fijará un ChArUco). +X = lado de la persona. Mundo de simulación:
-# sim/worlds/pick_place.sdf (mismas zonas). Alcance con la ventosa vertical: radio 0.10-0.425 m.
+# Mesa de trabajo 80 x 80 cm con el Lite 6 en el centro, cubierta por la placa metálica de 5 mm sobre
+# la que apoya la base: la superficie de trabajo es la cara de la placa (z = 0 en link_base, verificado
+# con el ChArUco). +X = lado de la persona. Se trabaja solo en el frente. Zonas = interior de los marcos
+# de cinta medidos en el mapa del barrido (2026-12-02); mundo de sim: sim/worlds/pick_place.sdf.
 pick_place:
   ros__parameters:
     table.size: [0.80, 0.80]
-    table.z: -0.005                   # superficie de la mesa en link_base: la base va sobre una placa metálica de 5 mm
+    table.z: 0.0                      # superficie de trabajo en link_base
     tcp_offset_m: 0.071               # link_eef -> punta de la ventosa (disco 10 mm + ventosa Lite 61 mm)
-    zone.pick.center: [0.28, 0.0]     # recogida (verde): la persona deja la pieza
-    zone.pick.size: [0.12, 0.12]
-    zone.assembly.center: [0.0, 0.28] # armado (azul)
-    zone.assembly.size: [0.12, 0.12]
-    zone.discard.center: [0.0, -0.28] # descarte (rojo)
+    zone.pick.center: [0.270, 0.2375] # recogida: marco de cinta verde (afuera x 210-330, y 165-310 mm)
+    zone.pick.size: [0.084, 0.109]
+    zone.assembly.center: [0.265, -0.230]  # armado: marco de cinta clara (afuera x 210-320, y -300..-160)
+    zone.assembly.size: [0.074, 0.104]
+    zone.discard.center: [0.0, -0.28] # descarte: sin marcar en la mesa real (no se usa)
     zone.discard.size: [0.10, 0.10]
     piece.size: 0.030                 # cubos de prueba de 30 mm
     piece_source: vision              # vision (cámara) | sim (poses exactas de Gazebo, solo para probar movimiento)

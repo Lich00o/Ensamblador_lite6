@@ -224,7 +224,7 @@ def generate_launch_description():
         DeclareLaunchArgument('world', default_value='handeye_table.sdf'),
         DeclareLaunchArgument('vacuum', default_value='auto',
                               description='Ventosa simulada: true | false | auto (solo mundos pick_place*)'),
-        DeclareLaunchArgument('pieces', default_value='cube_1,cube_2,cube_3',
+        DeclareLaunchArgument('pieces', default_value='cube_1',
                               description='Modelos del mundo que la ventosa puede agarrar'),
         DeclareLaunchArgument('params_file',
                               default_value=os.path.join(share, 'config', 'lite6_handeye.yaml')),
