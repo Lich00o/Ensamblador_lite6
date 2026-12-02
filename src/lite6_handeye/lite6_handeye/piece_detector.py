@@ -164,13 +164,19 @@ def segment_diff(bgr, ref_bgr, roi, thr=22.0, w_light=0.35, min_area=400, min_sa
     MISMA pose (funciona sobre fondos con textura, como un ArUco). En Lab se le da menos peso a la
     luminosidad para no tomar sombras como pieza. min_sat (0-255, HSV): solo cuenta lo saturado; así los
     bordes de alto contraste del ArUco (desalineo de pocos px con la referencia) no se pegan a una pieza
-    de color que lo toque. Mesa, cinta y ArUco: S <= 30; cubos de color: S >= 147."""
-    a = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
-    b = cv2.cvtColor(ref_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
-    d = a - b
-    d[..., 0] *= w_light
-    dist = cv2.GaussianBlur(np.linalg.norm(d, axis=2), (5, 5), 0)
-    m = (dist > thr) & (roi > 0)
+    de color que lo toque. Mesa, cinta y ArUco: S <= 30; cinta verde S ~99; cubos de color: S >= 147.
+    ref_bgr=None (desde una pose sin foto de referencia): solo saturación, usar min_sat ~120."""
+    if ref_bgr is None:                   # sin foto de referencia (otra pose): solo color saturado
+        if min_sat is None:
+            raise ValueError('sin imagen de referencia hace falta min_sat')
+        m = roi > 0
+    else:
+        a = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+        b = cv2.cvtColor(ref_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+        d = a - b
+        d[..., 0] *= w_light
+        dist = cv2.GaussianBlur(np.linalg.norm(d, axis=2), (5, 5), 0)
+        m = (dist > thr) & (roi > 0)
     if min_sat is not None:
         m &= cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)[..., 1] > min_sat
     m = m.astype(np.uint8) * 255
