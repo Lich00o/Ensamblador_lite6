@@ -66,6 +66,7 @@ class HandoverNode(Node):
         d('table_z', 0.0)
         d('piece_size_m', 0.029)
         d('max_residual_px', 8.0)
+        d('near_view_m', 0.18)          # altura de la cámara justo encima de la pieza para medir su alto
         d('min_saturation', 70)          # piezas de color: S HSV > esto (mesa/cinta/ArUco <= 30)
         d('search_size_m', [0.30, 0.30])   # área de búsqueda alrededor del ArUco (la recorta la imagen)
         d('contact_nm', 1.5)          # desvío de par en J1-J3 (N·m) que cuenta como contacto
@@ -227,6 +228,25 @@ class HandoverNode(Node):
         dt = dist / self.P('lin_speed') / k
         self.run(qs, [dt * (i + 1) for i in range(k)])
 
+    def measure_height(self, x, y, K, Dd):
+        T_eef = pp.lite6_fk(self.q()).copy()
+        T_eef[:3, 3] += np.array([x, y, self.table_z + self.P('near_view_m')]) - (T_eef @ self.X)[:3, 3]
+        q_t, ok = pp.lite6_ik_6dof(T_eef, self.q())
+        if not ok or not pp.within_limits(q_t):
+            raise Abort('sin IK para mirar la pieza de cerca')
+        self.move_joint(q_t, self.table_z + 0.10)
+        time.sleep(1.0)
+        bgr = self.grab_bgr()
+        T = pp.lite6_fk(self.q()) @ self.X
+        found = det.detect_cubes_diff(bgr, None, T, K, Dd, [x, y], [0.10, 0.10], self.size, self.table_z,
+                                      max_residual_px=self.P('max_residual_px'), min_sat=120, fit_height=True)
+        if not found:
+            raise Abort('de cerca no veo la pieza')
+        f = min(found, key=lambda f: np.hypot(f['x'] - x, f['y'] - y))
+        k = max(1, int(round(f['height'] / self.size)))
+        self.log(f'alto medido {1000 * f["height"]:.1f} mm -> {k} cubo(s); agarro a {1000 * k * self.size:.0f} mm')
+        return f['x'], f['y'], self.table_z + k * self.size
+
     def grab_bgr(self):
         self.img = None
         t = time.monotonic()
@@ -291,6 +311,9 @@ class HandoverNode(Node):
         best = min(reach, key=lambda f: np.hypot(f['x'] - self.zone_c[0], f['y'] - self.zone_c[1]))
         x, y = best['x'], best['y']
         self.log(f'pieza en x={1000 * x:.1f} y={1000 * y:.1f} mm')
+        # alto de la pieza (1 cubo o una pila): cámara justo encima, lado conocido -> alto por la silueta,
+        # redondeado a n cubos (la medida da ~6 % menos: error de calibración en z)
+        x, y, top = self.measure_height(x, y, K, Dd)
         yaw = pp.wrap(np.arctan2(y, x))
         seed = self.q()
         seed[0] = yaw
