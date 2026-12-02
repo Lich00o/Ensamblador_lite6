@@ -8,8 +8,9 @@ aplica la corrección XY de docker/data/xy_correction.yaml. Una persona verifica
 centrada en las marcas del marcador.
 
 Uso (en lite6_gpu, dominio del robot real):
-  aruco_go.py find [id]          # busca y reporta el centro (mueve la cámara a mirar)
-  aruco_go.py go [id] [--corr]   # busca y baja a 5 mm sobre el centro
+  aruco_go.py find [id|auto]          # busca y reporta el centro (mueve la cámara a mirar)
+  aruco_go.py go [id|auto] [--corr]   # busca y baja a 5 mm sobre el centro
+  (auto, por defecto: el marcador de ~40 mm de cualquier diccionario ArUco/AprilTag común)
   aruco_go.py up                 # sube recto 60 mm
 """
 import sys
@@ -36,7 +37,10 @@ VIEWS = [(0.28, 0.0), (0.27, 0.2375), (0.265, -0.23)]      # frente, zona de rec
 J = [f'joint{i}' for i in range(1, 7)]
 args = [a for a in sys.argv[1:] if not a.startswith('--')]
 cmd = args[0] if args else 'find'
-MID = int(args[1]) if len(args) > 1 else 20
+MID = args[1] if len(args) > 1 else 'auto'   # 'auto': el marcador de ~40 mm de cualquier diccionario común
+DICTS = ['DICT_4X4_50', 'DICT_4X4_250', 'DICT_5X5_250', 'DICT_6X6_250', 'DICT_7X7_250', 'DICT_ARUCO_ORIGINAL',
+         'DICT_APRILTAG_36h11', 'DICT_APRILTAG_25h9']
+SIDE_RANGE = (0.034, 0.046)                 # m: descarta los marcadores de 22 mm del ChArUco
 CORR = '--corr' in sys.argv
 
 rclpy.init()
@@ -111,19 +115,26 @@ def look(center):
         rclpy.spin_once(n, timeout_sec=0.05)
     raw, enc = image_to_numpy(st['img'])
     gray = cv2.cvtColor(to_bgr(raw, enc), cv2.COLOR_BGR2GRAY)
-    dic = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
-    if hasattr(cv2.aruco, 'ArucoDetector'):
-        corners, ids, _ = cv2.aruco.ArucoDetector(dic, cv2.aruco.DetectorParameters()).detectMarkers(gray)
-    else:
-        corners, ids, _ = cv2.aruco.detectMarkers(gray, dic)
-    if ids is None or MID not in ids.ravel():
-        return None
-    c = corners[list(ids.ravel()).index(MID)].reshape(4, 2)
+    T_base_opt = pp.lite6_fk(st['q']) @ X
     crit = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.01)
-    c = cv2.cornerSubPix(gray, c.astype(np.float32).reshape(-1, 1, 2), (5, 5), (-1, -1), crit).reshape(4, 2)
-    P = det.pixel_to_plane(c, pp.lite6_fk(st['q']) @ X, K, Dd, TABLE_Z)     # esquinas sobre la mesa
-    side = np.mean([np.linalg.norm(P[i] - P[(i + 1) % 4]) for i in range(4)])
-    return P.mean(0), side
+    for dname in (DICTS if MID == 'auto' else ['DICT_4X4_50']):
+        dic = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dname))
+        if hasattr(cv2.aruco, 'ArucoDetector'):
+            corners, ids, _ = cv2.aruco.ArucoDetector(dic, cv2.aruco.DetectorParameters()).detectMarkers(gray)
+        else:
+            corners, ids, _ = cv2.aruco.detectMarkers(gray, dic)
+        if ids is None:
+            continue
+        for cc, mid in zip(corners, ids.ravel()):
+            if MID != 'auto' and int(mid) != int(MID):
+                continue
+            c = cv2.cornerSubPix(gray, cc.astype(np.float32).reshape(-1, 1, 2), (5, 5), (-1, -1), crit).reshape(4, 2)
+            P = det.pixel_to_plane(c, T_base_opt, K, Dd, TABLE_Z)          # esquinas sobre la mesa
+            side = np.mean([np.linalg.norm(P[i] - P[(i + 1) % 4]) for i in range(4)])
+            if MID == 'auto' and not SIDE_RANGE[0] <= side <= SIDE_RANGE[1]:
+                continue
+            return P.mean(0), side, f'{dname} id {int(mid)}'
+    return None
 
 
 if cmd == 'up':
@@ -136,9 +147,9 @@ for v in VIEWS:
     if found is not None:
         break
 if found is None:
-    sys.exit(f'no encontré el ArUco id {MID} en el frente de la mesa')
-c, side = found
-print(f'ArUco id {MID}: centro x={1000 * c[0]:.1f} y={1000 * c[1]:.1f} mm, lado medido {1000 * side:.1f} mm '
+    sys.exit(f'no encontré el ArUco ({MID}) en el frente de la mesa')
+c, side, label = found
+print(f'ArUco {label}: centro x={1000 * c[0]:.1f} y={1000 * c[1]:.1f} mm, lado medido {1000 * side:.1f} mm '
       f'(radio {1000 * np.hypot(c[0], c[1]):.0f} mm)')
 if cmd == 'go':
     x, y = c[0], c[1]
