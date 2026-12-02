@@ -551,3 +551,21 @@ def test_piece_detector_diff_on_textured_background():
     assert len(det) == 1
     assert np.hypot(det[0]['x'] - truth[0], det[0]['y'] - truth[1]) < 0.5e-3
     assert np.degrees(pick_place.yaw_error(det[0]['yaw'], truth[2])) < 1.0
+
+
+def test_piece_detector_estimates_stack_height():
+    """Con el lado conocido, el ajuste con alto libre distingue un cubo de dos apilados."""
+    K = np.array([[967.75, 0, 632.4], [0, 966.4, 364.6], [0, 0, 1.0]])
+    D = np.zeros(5)
+    X = T_from_xyz_rpy([0.0131, -0.0726, 0.0411], np.deg2rad([0.5, -0.4, 180.0]))
+    T_base_opt = piece_detector.observe_eef_pose([0.276, 0.276], 0.20, X) @ X
+    ref = np.full((720, 1280, 3), 150, np.uint8)
+    for n, truth in ((1, (0.262, 0.290, np.radians(10.0))), (2, (0.300, 0.255, np.radians(-25.0)))):
+        img = ref.copy()
+        sil = piece_detector.cube_silhouette(truth, 0.03, T_base_opt, K, D, height=0.03 * n)
+        cv2.fillConvexPoly(img, np.round(sil).astype(np.int32), (40, 40, 200))
+        det = piece_detector.detect_cubes_diff(img, ref, T_base_opt, K, D, [0.276, 0.276], [0.12, 0.12], 0.03,
+                                               fit_height=True)
+        assert len(det) == 1
+        assert abs(det[0]['height'] - 0.03 * n) < 2e-3, det[0]['height']
+        assert np.hypot(det[0]['x'] - truth[0], det[0]['y'] - truth[1]) < 1e-3

@@ -43,19 +43,21 @@ def pixel_to_plane(uv, T_base_opt, K, D, z):
     return (o[:, None] + rays * s).T
 
 
-def cube_corners(pose, size, table_z=0.0):
-    x, y, yaw = pose
+def cube_corners(pose, size, table_z=0.0, height=None):
+    """Vértices del prisma de base size x size apoyado en la mesa; height = alto (por defecto size: un cubo;
+    2*size: dos cubos apilados)."""
+    x, y, yaw = pose[:3]
     h = size / 2.0
     c, s = np.cos(yaw), np.sin(yaw)
     pts = []
-    for dz in (0.0, size):
+    for dz in (0.0, size if height is None else height):
         for dx, dy in ((h, h), (-h, h), (-h, -h), (h, -h)):
             pts.append([x + c * dx - s * dy, y + s * dx + c * dy, table_z + dz])
     return np.array(pts)
 
 
-def cube_silhouette(pose, size, T_base_opt, K, D, table_z=0.0):
-    uv = project(cube_corners(pose, size, table_z), T_base_opt, K, D).astype(np.float32)
+def cube_silhouette(pose, size, T_base_opt, K, D, table_z=0.0, height=None):
+    uv = project(cube_corners(pose, size, table_z, height), T_base_opt, K, D).astype(np.float32)
     return cv2.convexHull(uv).reshape(-1, 2)
 
 
@@ -104,8 +106,10 @@ def _sample_boundary(poly, n=60):
     return np.array(out)
 
 
-def fit_cube(contour, size, T_base_opt, K, D, table_z=0.0):
-    """Pose (x, y, yaw) del cubo cuya silueta mejor coincide con el contorno. Devuelve (pose, residuo_px)."""
+def fit_cube(contour, size, T_base_opt, K, D, table_z=0.0, fit_height=False):
+    """Pose (x, y, yaw) del cubo cuya silueta mejor coincide con el contorno. Devuelve (pose, residuo_px).
+    fit_height: también ajusta el alto del prisma apoyado en la mesa (pila de cubos): pose = (x, y, yaw, alto).
+    El tamaño conocido de la base fija la escala, así que el alto se deduce de la proyección."""
     obs = contour[::max(1, len(contour) // 120)]
     # inicio: centroide del contorno proyectado a media altura; yaw del rectángulo mínimo
     m = cv2.moments(contour)
@@ -116,20 +120,29 @@ def fit_cube(contour, size, T_base_opt, K, D, table_z=0.0):
     yaw0 = float(np.arctan2(e[1, 1] - e[0, 1], e[1, 0] - e[0, 0])) % (np.pi / 2)
 
     def cost(p):
-        sil = cube_silhouette(p, size, T_base_opt, K, D, table_z)
+        if fit_height and not (0.5 * size < p[3] < 6.0 * size):
+            return 1e3
+        sil = cube_silhouette(p, size, T_base_opt, K, D, table_z, p[3] if fit_height else None)
         a = _poly_dist(sil, obs)                                       # contorno -> modelo
         b = _poly_dist(contour, _sample_boundary(sil))                 # modelo -> contorno
         return float(np.mean(a) + np.mean(b)) / 2.0
 
     best = None
-    for yaw in (yaw0, yaw0 + np.pi / 4):          # el rectángulo mínimo puede confundir la diagonal
-        r = minimize(cost, [x0, y0, yaw], method='Nelder-Mead',
-                     options={'xatol': 1e-5, 'fatol': 1e-4, 'initial_simplex': [
-                         [x0, y0, yaw], [x0 + 0.003, y0, yaw], [x0, y0 + 0.003, yaw], [x0, y0, yaw + 0.1]]})
+    starts = [(yaw, None) for yaw in (yaw0, yaw0 + np.pi / 4)]   # el rectángulo mínimo puede confundir la diagonal
+    if fit_height:
+        starts = [(yaw, k * size) for yaw in (yaw0, yaw0 + np.pi / 4) for k in (1, 2, 3)]
+    for yaw, hgt in starts:
+        p0 = [x0, y0, yaw] + ([hgt] if fit_height else [])
+        simplex = [p0, [x0 + 0.003, y0, yaw] + p0[3:], [x0, y0 + 0.003, yaw] + p0[3:], [x0, y0, yaw + 0.1] + p0[3:]]
+        if fit_height:
+            simplex.append(p0[:3] + [hgt + 0.005])
+        r = minimize(cost, p0, method='Nelder-Mead',
+                     options={'xatol': 1e-5, 'fatol': 1e-4, 'maxiter': 2000, 'initial_simplex': simplex})
         if best is None or r.fun < best.fun:
             best = r
-    x, y, yaw = best.x
-    return np.array([x, y, (yaw + np.pi / 4) % (np.pi / 2) - np.pi / 4]), float(best.fun)
+    out = best.x.copy()
+    out[2] = (out[2] + np.pi / 4) % (np.pi / 2) - np.pi / 4
+    return out, float(best.fun)
 
 
 def detect_cubes(bgr, T_base_opt, K, D, zone_center, zone_size, size, table_z=0.0,
@@ -168,13 +181,14 @@ def segment_diff(bgr, ref_bgr, roi, thr=22.0, w_light=0.35, min_area=400, min_sa
 
 
 def detect_cubes_diff(bgr, ref_bgr, T_base_opt, K, D, zone_center, zone_size, size, table_z=0.0,
-                      thr=22.0, max_residual_px=3.0, min_sat=None):
+                      thr=22.0, max_residual_px=3.0, min_sat=None, fit_height=False):
     """Como detect_cubes, pero segmentando por diferencia con la foto de la zona vacía."""
     roi = zone_mask(bgr.shape, T_base_opt, K, D, zone_center, zone_size, table_z, margin=0.02)
     cnts, _ = segment_diff(bgr, ref_bgr, roi, thr, min_sat=min_sat)
     out = []
     for c in cnts:
-        pose, res = fit_cube(c, size, T_base_opt, K, D, table_z)
+        pose, res = fit_cube(c, size, T_base_opt, K, D, table_z, fit_height)
         if res <= max_residual_px:
-            out.append({'x': float(pose[0]), 'y': float(pose[1]), 'yaw': float(pose[2]), 'residual_px': res})
+            out.append({'x': float(pose[0]), 'y': float(pose[1]), 'yaw': float(pose[2]), 'residual_px': res,
+                        'height': float(pose[3]) if fit_height else float(size)})
     return sorted(out, key=lambda d: (round(d['x'], 2), d['y']))
