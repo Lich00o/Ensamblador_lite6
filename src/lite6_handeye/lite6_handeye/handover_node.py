@@ -29,6 +29,7 @@ import rclpy
 import yaml
 from builtin_interfaces.msg import Duration
 from control_msgs.action import FollowJointTrajectory
+from action_msgs.msg import GoalStatus, GoalStatusArray
 from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rcl_interfaces.srv import SetParameters
 from rclpy.action import ActionClient
@@ -110,9 +111,14 @@ class HandoverNode(Node):
         t = P('tracker')
         self.set_tracking_cli = self.create_client(SetBool, t + '/set_tracking', callback_group=cb)
         self.tparams = self.create_client(SetParameters, t + '/set_parameters', callback_group=cb)
+        # el tracker mueve el brazo por el topic (seguimiento) y por la acción (volver a vigilancia al perder a
+        # la persona): las dos cuentan como comando; si no, ese movimiento parece un empuje
         self.last_cmd = 0.0
+        self.goal_active = False
         self.create_subscription(JointTrajectory, P('tracker_cmd_topic'),
                                  lambda m: setattr(self, 'last_cmd', time.monotonic()), 10, callback_group=cb)
+        self.create_subscription(GoalStatusArray, '/lite6_traj_controller/follow_joint_trajectory/_action/status',
+                                 self._on_goal_status, 10, callback_group=cb)
         self.pub_state = self.create_publisher(String, '~/state', 10)
         self.busy = False
         self.create_service(Trigger, '~/deliver', self._on_deliver, callback_group=cb)
@@ -131,6 +137,12 @@ class HandoverNode(Node):
         e = np.array([eff[j] for j in J]) if eff else np.full(6, np.nan)
         with self.lock:
             self.hist.append((time.monotonic(), q, e))
+
+    def _on_goal_status(self, m):
+        # solo se publica al cambiar de estado: se guarda si hay una meta en curso
+        self.goal_active = any(g.status in (GoalStatus.STATUS_ACCEPTED, GoalStatus.STATUS_EXECUTING)
+                               for g in m.status_list)
+        self.last_cmd = time.monotonic()
 
     def _on_img(self, m):
         self.img = m
@@ -301,7 +313,7 @@ class HandoverNode(Node):
         trace = []
         while time.monotonic() < t_end:
             time.sleep(0.02)
-            quiet = time.monotonic() - self.last_cmd > self.P('quiet_s')
+            quiet = not self.goal_active and time.monotonic() - self.last_cmd > self.P('quiet_s')
             if tracking and not quiet:
                 base, t_over = None, None             # el tracker mueve el brazo: la base ya no vale
                 continue
@@ -310,6 +322,8 @@ class HandoverNode(Node):
                 continue
             qs, effs = np.array([q for _, q, _ in w]), np.array([e for _, _, e in w])
             if base is None:
+                if np.degrees(float(np.max(qs.max(0) - qs.min(0)))) > 0.05:
+                    continue                          # todavía se asienta: la base solo con el brazo quieto
                 base = (np.median(qs, axis=0), np.median(effs, axis=0))
                 continue
             de = float(np.max(np.abs(effs[-5:, :3].mean(0) - base[1][:3])))
