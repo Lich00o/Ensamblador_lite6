@@ -44,7 +44,7 @@ if ALT is None:
         sys.exit('el robot no está en la pose de observación de la zona de recogida')
 else:
     T_eef = pp.lite6_fk(q_obs)                     # misma orientación, subida en z
-    T_eef[2, 3] += ALT - float(z['observacion']['altura'])
+    T_eef[2, 3] += ALT - float(z['observacion']['altura_m'])
     q_t, ok = pp.lite6_ik_6dof(T_eef, q_obs)
     if not ok or not pp.within_limits(q_t):
         sys.exit(f'sin IK para mirar desde {ALT:.2f} m')
