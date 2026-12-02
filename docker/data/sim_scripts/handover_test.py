@@ -6,12 +6,13 @@
    detector YOLO pose (CPU si no hay GPU). Elige la más cercana y su dirección desde la base.
 3. Gira hacia ella a la pose de entrega: ventosa horizontal apuntando a la persona, punta a R_HO de la
    base y H_HO sobre la mesa, cámara arriba. Se queda QUIETA.
-4. Mide la base de los pares articulares 1 s y espera el TIRÓN: si J1-J3 se apartan más de PULL_NM
-   durante PULL_S, apaga el vacío (la persona ya sostiene el cubo). Sin tirón en WAIT_S devuelve el cubo a
-   la zona de recogida.
-5. Se retira hacia la base y vuelve a la pose de observación de la zona.
+4. Mientras espera, SIGUE a la persona: si se corre más de FOLLOW_DEG, re-apunta despacio y vuelve a medir
+   la base de los pares. Con el brazo quieto espera la PRESIÓN del cubo contra la ventosa (la ventosa no
+   sujeta lo suficiente para tirar): si J1-J3 se apartan más de CONTACT_NM durante CONTACT_S, apaga el
+   vacío. Con medio umbral deja de seguir (una mano se acerca). Sin contacto en WAIT_S devuelve el cubo.
+5. Se retira hacia la base y vuelve a la pose de observación de la zona de recogida.
 
-Uso (en lite6_gpu, dominio del robot real): handover_test.py [--lado 0.029] [--umbral 1.5] [--espera 30]
+Uso (en lite6_gpu, dominio del robot real): handover_test.py [--lado 0.029] [--umbral 1.5] [--espera 45]
 """
 import sys
 import time
@@ -41,9 +42,11 @@ def _opt(name, default):
 D = '/home/ubuntu/.ros/lite6_handeye/'
 TCP, TABLE_Z = 0.071, 0.0
 SIZE = _opt('--lado', 0.029)
-PULL_NM = _opt('--umbral', 1.5)        # N·m de desvío en J1-J3 para considerar que la persona tira
-PULL_S = 0.2                           # s sostenidos
-WAIT_S = _opt('--espera', 30.0)        # s esperando el tirón antes de devolver el cubo
+CONTACT_NM = _opt('--umbral', 1.5)     # N·m de desvío en J1-J3: la persona aprieta el cubo contra la ventosa
+CONTACT_S = 0.2                        # s sostenidos
+WAIT_S = _opt('--espera', 45.0)        # s esperando el contacto antes de devolver el cubo
+FOLLOW_DEG = 10.0                      # re-apunta si la persona se corre más que esto
+FOLLOW_EVERY = 0.3                     # s entre detecciones de persona mientras espera
 PRESS, LIFT, APPROACH, LIN, JV = 0.002, 0.10, 0.05, 0.02, 0.3
 R_HO, H_HO, RETRACT = 0.33, 0.22, 0.08
 SECTOR = np.radians([-60.0, 80.0])     # direcciones de entrega verificadas (IK y alturas)
@@ -187,19 +190,43 @@ spin(0.8)
 line_td([x, y, top - PRESS], [x, y, top + LIFT], yaw)
 
 # ---------------------------------------------------------------- 2) buscar a la persona más cercana
+def nearest_person():
+    """(dirección desde la base, distancia, n personas) de la persona más cercana, o None."""
+    bgr = grab_img()
+    dets = person_det.detect_all(bgr, K, 0.4)
+    if not dets:
+        return None
+    p = min(dets, key=lambda d: d.est_distance)
+    T_bo = pp.lite6_fk(st['q']) @ X
+    u = cv2.undistortPoints(np.array([[p.track_uv]], np.float64), K, Dd).reshape(2)
+    ray = T_bo[:3, :3] @ np.array([u[0], u[1], 1.0])
+    P = T_bo[:3, 3] + ray / np.linalg.norm(ray) * p.est_distance
+    return float(np.arctan2(P[1], P[0])), p.est_distance, len(dets)
+
+
+def go_handover(phi):
+    seed = st['q'].copy()
+    seed[0] = phi
+    q_ho, ok = pp.lite6_ik_6dof(T_tcp_to_eef(handover_T(phi)), seed)
+    if not ok or not pp.within_limits(q_ho):
+        sys.exit(f'sin IK para la pose de entrega hacia {np.degrees(phi):.0f}°')
+    move_joint(q_ho, top + LIFT - 0.03)
+
+
+def baseline():
+    """Base de los pares con el brazo quieto (cambia con la pose: se mide de nuevo tras cada movimiento)."""
+    spin(0.5)
+    st['eff'].clear()
+    spin(0.8)
+    return np.median(np.array([e for _, e in st['eff']]), axis=0)
+
+
 move_joint(WATCH, top + LIFT - 0.03)             # el cubo cuelga de la punta: que no baje
 spin(1.0)
 person = None
 for _ in range(20):                              # ~10 s buscando
-    bgr = grab_img()
-    dets = person_det.detect_all(bgr, K, 0.4)
-    if dets:
-        p = min(dets, key=lambda d: d.est_distance)
-        T_bo = pp.lite6_fk(st['q']) @ X
-        u = cv2.undistortPoints(np.array([[p.track_uv]], np.float64), K, Dd).reshape(2)
-        ray = T_bo[:3, :3] @ np.array([u[0], u[1], 1.0])
-        P = T_bo[:3, 3] + ray / np.linalg.norm(ray) * p.est_distance
-        person = (float(np.arctan2(P[1], P[0])), p.est_distance, len(dets))
+    person = nearest_person()
+    if person:
         break
     spin(0.3)
 if person is None:
@@ -213,40 +240,46 @@ else:
 released = False
 if phi is not None:
     # ------------------------------------------------------------ 3) pose de entrega
-    seed = WATCH.copy()
-    seed[0] = phi
-    q_ho, ok = pp.lite6_ik_6dof(T_tcp_to_eef(handover_T(phi)), seed)
-    if not ok or not pp.within_limits(q_ho):
-        sys.exit('sin IK para la pose de entrega')
-    move_joint(q_ho, top + LIFT - 0.03)
-    print('EN POSE DE ENTREGA: la persona puede tomar el cubo y tirar suave', flush=True)
-    # ------------------------------------------------------------ 4) esperar el tirón
-    spin(1.0)
-    st['eff'].clear()
-    spin(1.0)
-    base = np.median(np.array([e for _, e in st['eff']]), axis=0)
-    t_start, t_over = time.time(), None
+    go_handover(phi)
+    base = baseline()
+    print('EN POSE DE ENTREGA: tomá el cubo y apretalo contra la ventosa', flush=True)
+    # ------------------------------------------------------------ 4) seguir a la persona y esperar contacto
+    follow, t_start, t_over, t_det = True, time.time(), None, 0.0
     while time.time() - t_start < WAIT_S:
         spin(0.02)
         if not st['eff']:
             continue
         dev = np.max(np.abs(st['eff'][-1][1][:3] - base[:3]))
-        if dev > PULL_NM:
+        if dev > CONTACT_NM:
             t_over = t_over or time.time()
-            if time.time() - t_over >= PULL_S:
-                print(f'tirón detectado ({dev:.2f} N·m): suelto', flush=True)
+            if time.time() - t_over >= CONTACT_S:
+                print(f'contacto detectado ({dev:.2f} N·m): suelto', flush=True)
                 vacuum(False)
                 released = True
                 break
         else:
             t_over = None
+        if follow and dev > CONTACT_NM / 2:
+            follow = False                                    # una mano se acerca: no girar más
+            print('contacto incipiente: dejo de seguir', flush=True)
+        if follow and time.time() - t_det > FOLLOW_EVERY:
+            t_det = time.time()
+            r = nearest_person()
+            if r is not None:
+                phi_new = float(np.clip(r[0], *SECTOR))
+                if abs(np.degrees(phi_new - phi)) > FOLLOW_DEG:
+                    print(f'la persona se movió a {np.degrees(r[0]):.0f}°: re-apunto', flush=True)
+                    go_handover(phi_new)
+                    phi = phi_new
+                    base = baseline()
+                    t_over = None
     if released:
         spin(1.0)
         Tho = handover_T(phi)
         a = Tho[:3, 3]
         line_fixed(Tho[:3, :3], a, a - RETRACT * Tho[:3, 2])           # se retira hacia la base
     else:
-        print(f'nadie tiró en {WAIT_S:.0f} s: devuelvo el cubo')
+        print(f'sin contacto en {WAIT_S:.0f} s: devuelvo el cubo')
 
 if not released:
     # ------------------------------------------------------------ devolver el cubo a la zona de recogida
