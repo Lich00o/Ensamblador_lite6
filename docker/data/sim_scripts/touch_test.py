@@ -8,7 +8,7 @@ centro de la copa respecto de la esquina. Ese desvío es el error real de posici
 
 Uso (en lite6_gpu, dominio del robot real, con el tablero a la vista desde la pose actual):
   touch_test.py plan        # detecta el tablero y guarda 5 esquinas objetivo (no mueve)
-  touch_test.py go <i>      # va por arriba hasta la esquina i (1..5) y baja a HOVER_MM
+  touch_test.py go <i> [dx dy]  # va por arriba hasta la esquina i (1..5), con corrección opcional (mm), y baja
   touch_test.py up          # sube recto 60 mm
 """
 import json
@@ -99,7 +99,9 @@ if cmd == 'plan':
     print(f'{det.n_corners} esquinas detectadas, reproyección {det.reproj_rmse_px:.2f} px; objetivos en {TARGETS}')
 elif cmd == 'go':
     tg = json.load(open(TARGETS))['targets'][int(sys.argv[2]) - 1]
-    x, y = tg['base_mm'][0] / 1000, tg['base_mm'][1] / 1000
+    # corrección opcional en mm (go <i> <dx> <dy>): para probar un offset medido a mano
+    dx, dy = (float(sys.argv[3]), float(sys.argv[4])) if len(sys.argv) > 4 else (0.0, 0.0)
+    x, y = (tg['base_mm'][0] + dx) / 1000, (tg['base_mm'][1] + dy) / 1000
     yaw = float(np.arctan2(y, x))
     z_above, z_hover = TABLE_Z + ABOVE, TABLE_Z + HOVER_MM / 1000
     seed = st['q'].copy()
