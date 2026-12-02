@@ -66,7 +66,7 @@ class HandoverNode(Node):
         d('max_residual_px', 8.0)
         d('search_size_m', [0.30, 0.30])   # área de búsqueda alrededor del ArUco (la recorta la imagen)
         d('contact_nm', 1.5)          # desvío de par en J1-J3 (N·m) que cuenta como contacto
-        d('contact_s', 0.2)
+        d('contact_s', 0.05)          # corto: un empujón fuerte dispara la protección de colisión (err 31)
         d('wait_s', 60.0)
         d('push_deg', 1.5)            # desplazamiento de cualquier articulación (°) que cuenta como empuje
         d('quiet_s', 0.8)             # s sin comandos del tracker antes de medir la base
@@ -313,7 +313,7 @@ class HandoverNode(Node):
                          'seguimiento en pausa')
             if de > thr or dq > push:
                 t_over = t_over or time.monotonic()
-                if time.monotonic() - t_over >= self.P('contact_s'):
+                if de > 2 * thr or time.monotonic() - t_over >= self.P('contact_s'):
                     self.log(f'contacto (par {de:.2f} N·m, desplazamiento {np.degrees(dq):.1f}°): suelto la pieza')
                     self.vacuum(False)
                     released = True
@@ -337,7 +337,11 @@ class HandoverNode(Node):
         time.sleep(0.5)
         if released:
             time.sleep(1.0)
-            self.retract(self.P('retract_m'))
+            try:
+                self.retract(self.P('retract_m'))
+            except Abort as e:
+                self.log(f'{e}: vuelvo por la pose de vigilancia')
+            self.move_joint(self.watch, top + 0.03)
             self.move_joint(self.q_obs, top + 0.03)
             self.log('entregado: de vuelta en la zona de recogida')
             return
