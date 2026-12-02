@@ -112,3 +112,29 @@ def row_slots(center_xy, n, size, table_z=0.0, gap=0.010, axis=1):
         c[axis] += o
         out.append(np.array([c[0], c[1], table_z + size / 2.0]))
     return out
+
+
+def tool_points(tcp_offset):
+    """Puntos de la herramienta en link_eef (homogéneos): vértices de la caja de la cámara (CAD del
+    soporte), el borde del cuerpo de la ventosa y su punta."""
+    from lite6_handeye.sim_camera import CAMERA_BOX_CENTER, CAMERA_BOX_SIZE
+    from lite6_handeye.sim_vacuum import COLLISION_LEN_M, DISC_M, GRIPPER_RADIUS_M
+    c, s = np.array(CAMERA_BOX_CENTER), np.array(CAMERA_BOX_SIZE) / 2.0
+    pts = [c + s * np.array([sx, sy, sz]) for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)]
+    zb = DISC_M + COLLISION_LEN_M
+    pts += [[GRIPPER_RADIUS_M * np.cos(a), GRIPPER_RADIUS_M * np.sin(a), zb]
+            for a in np.linspace(0, 2 * np.pi, 8, endpoint=False)]
+    pts.append([0.0, 0.0, tcp_offset])
+    return np.c_[np.array(pts), np.ones(len(pts))]
+
+
+def lowest_tool_point(q, tcp_offset):
+    """(z mínima, índice del punto): 0-7 cámara, 8-15 borde de la ventosa, 16 punta."""
+    z = (lite6_fk(q) @ tool_points(tcp_offset).T)[2]
+    i = int(np.argmin(z))
+    return float(z[i]), i
+
+
+def min_tool_height(q0, q1, tcp_offset, samples=25):
+    """Altura mínima de cualquier punto de la herramienta en la interpolación articular q0 -> q1."""
+    return min(lowest_tool_point(q0 + s * (q1 - q0), tcp_offset)[0] for s in np.linspace(0.0, 1.0, samples))

@@ -94,6 +94,7 @@ class PickPlaceNode(Node):
         self.q = None
         self.truth = {}                   # pieza -> (xyz, yaw) de Gazebo (solo sim)
         self.n_late = 0                   # trayectorias que llegaron después de goal_time (aceptadas)
+        self.motion = ""                  # último movimiento pedido (para diagnosticar fallas)
         self.img, self.info = None, None
         self.create_subscription(JointState, '/joint_states', self._on_js, 10, callback_group=cb)
         if P('piece_source') == 'sim' or P('sim_truth'):
@@ -139,6 +140,7 @@ class PickPlaceNode(Node):
         return fut.result()
 
     def _run_traj(self, qs, times):
+        q0 = self.q.copy()
         g = FollowJointTrajectory.Goal()
         g.trajectory.joint_names = JOINTS
         for q, t in zip(qs, times):
@@ -160,16 +162,29 @@ class PickPlaceNode(Node):
                     self.n_late += 1
                     return
                 time.sleep(0.02)
-            raise pp.PlanError(f'trayectoria falló: {r.error_code} {r.error_string} (error final '
-                               f'{np.degrees(np.max(np.abs(self.q - target))):.2f}°)')
+            err = np.degrees(self.q - target)
+            path = [q0] + [np.asarray(q, float) for q in qs]
+            low = min(pp.min_tool_height(a, b, self.tcp) for a, b in zip(path[:-1], path[1:]))
+            j = int(np.argmax(np.abs(err)))
+            names = ['cámara'] * 8 + ['ventosa'] * 8 + ['punta']
+            zq, iq = pp.lowest_tool_point(self.q, self.tcp)
+            raise pp.PlanError(
+                f'trayectoria falló: {r.error_code} {r.error_string} (error final '
+                f'{np.max(np.abs(err)):.2f}°; {self.motion}; J{j + 1} corta {err[j]:+.2f}°; '
+                f'errores {np.round(err, 1).tolist()}; herramienta más baja en el trayecto {1000 * low:.0f} mm; '
+                f'ahora {names[iq]} a {1000 * zq:.0f} mm)')
         if r.error_code != 0:
             raise pp.PlanError(f'trayectoria falló: {r.error_code} {r.error_string}')
 
     def move_joint(self, q_goal):
+        self.motion = (f'articular de TCP {np.round(1000 * self.tcp_now()).astype(int).tolist()} mm a '
+                       f'{np.round(1000 * pp.tcp_xyz(q_goal, self.tcp)).astype(int).tolist()} mm')
         dq = np.max(np.abs(q_goal - self.q))
         self._run_traj([q_goal], [max(1.0, dq / float(self.P('joint_speed')))])
 
     def move_line(self, a, b, yaw):
+        self.motion = (f'recta de {np.round(1000 * np.asarray(a)).astype(int).tolist()} mm a '
+                       f'{np.round(1000 * np.asarray(b)).astype(int).tolist()} mm')
         qs = pp.line(a, b, yaw, self.q, self.tcp)
         dt = np.linalg.norm(np.subtract(b, a)) / float(self.P('linear_speed')) / len(qs)
         self._run_traj(qs, [dt * (i + 1) for i in range(len(qs))])
