@@ -31,6 +31,10 @@ sleep 2
 # el del host y sobrevive al contenedor): el discovery de los nodos nuevos se vuelve lento o falla
 fastdds shm clean >/dev/null 2>&1 || true
 
+# servicios extra del driver (ventosa, E/S de la herramienta): docker/data/xarm_user_params.yaml
+ln -sf /home/ubuntu/.ros/lite6_handeye/xarm_user_params.yaml \
+    /ws/install/xarm_api/share/xarm_api/config/xarm_user_params.yaml
+
 echo "=== Lanzando bringup.launch.py con Lite 6 real (192.168.1.153) + Cámara Orbbec ==="
 # DETECTOR=true activa charuco_detector (solo para calibrar: consume ~1 núcleo).
 # RVIZ=true abre RViz; requiere display X accesible desde el contenedor. Sin display, rviz2

@@ -1,0 +1,9 @@
+# Overrides del driver xArm (Lite 6) sobre xarm_api/config/xarm_params.yaml.
+# run_real_bringup.sh lo enlaza como xarm_api/config/xarm_user_params.yaml (el driver lo lee si existe).
+ufactory_driver:
+  ros__parameters:
+    services:
+      set_vacuum_gripper: true   # Vacuum Gripper Lite (pick & place)
+      get_vacuum_gripper: true
+      get_tgpio_digital: true    # E/S digitales de la herramienta: para diagnosticar la ventosa
+      set_tgpio_digital: true
