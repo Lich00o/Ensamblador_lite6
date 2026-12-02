@@ -91,3 +91,7 @@ rviz2                                       # GUI
   ROS de la red. Para hablar con el ROS del host, usa el mismo `ROS_DOMAIN_ID` en ambos.
 - `VIDEO_GID` y `RENDER_GID` (por defecto 983 y 987) deben coincidir con
   `stat -c %g /dev/dri/card0 /dev/dri/renderD128` del host.
+- **SDK de UFactory (`xarm-python-sdk` 1.18.11):** no viene en la imagen. Se usa para leer/ajustar la
+  configuración del robot que el driver ROS no expone (p. ej. la sensibilidad de colisión, guardada en 2
+  en el controlador del Lite 6). Instalar en el contenedor:
+  `docker exec lite6_gpu pip install --user --break-system-packages xarm-python-sdk==1.18.11`
