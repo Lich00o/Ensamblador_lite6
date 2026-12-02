@@ -1,0 +1,21 @@
+recogida:
+  centro_mm:
+  - 276.2
+  - 276.2
+  marcador:
+    dict: DICT_4X4_50
+    id: 5
+    lado_m: 0.04
+    lado_medido_mm: 39.4
+    giro_deg: -0.1
+  observacion:
+    altura_m: 0.2
+    q_rad:
+    - 0.658642
+    - 0.598964
+    - 1.357439
+    - -0.000383
+    - 0.760918
+    - 0.65827
+    imagen_ref: zona_recogida_ref.png
+  medido: '2026-12-02T18:40:18'
