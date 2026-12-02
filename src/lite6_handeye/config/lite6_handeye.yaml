@@ -55,10 +55,10 @@ handeye_auto_calibrator:
     board_pose_base: [0.225, 0.105, 0.0, 3.14159265, 0.0, 0.0]
     table.add: true
     table.z: -0.005             # superficie de la mesa en link_base (la base va sobre una placa de 5 mm)
-    table.center_x: 0.3
+    table.center_x: 0.0         # mesa real: 80 x 80 cm con el Lite 6 en el centro
     table.center_y: 0.0
-    table.size_x: 1.2
-    table.size_y: 1.2
+    table.size_x: 0.8
+    table.size_y: 0.8
     table.thickness: 0.05
 
 person_tracker:
