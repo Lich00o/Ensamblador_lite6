@@ -84,6 +84,8 @@ class PickPlaceNode(Node):
         d('joint_speed', 0.8)             # rad/s del traslado articular (eje más exigido)
         d('place_gap_m', 0.001)           # suelta la pieza a 1 mm de apoyar (no empuja la torre)
         d('vacuum_settle_s', 0.3)         # espera tras encender/apagar el vacío
+        d('verify_grasp', 'none')         # vacuum: get_vacuum_gripper (sim) | none. En el Lite 6 real
+        #                                   get_vacuum_gripper devuelve ret=10 y disparó el error C19
         d('rounds', 1)
         d('run_on_start', False)
         P = lambda n: self.get_parameter(n).value  # noqa: E731
@@ -190,7 +192,9 @@ class PickPlaceNode(Node):
         self._run_traj(qs, [dt * (i + 1) for i in range(len(qs))])
 
     def vacuum(self, on):
-        r = self._wait(self.vset.call_async(VacuumGripperCtrl.Request(on=on)))
+        # sync=False: si no, la orden entra en la cola de movimientos del xArm y con el robot quieto
+        # no se ejecuta (verificado en el Lite 6 real: ret=0 pero la bomba no arrancaba)
+        r = self._wait(self.vset.call_async(VacuumGripperCtrl.Request(on=on, wait=False, sync=False)))
         time.sleep(float(self.P('vacuum_settle_s')))
         if r.ret != 0:
             raise pp.PlanError(f'set_vacuum_gripper({on}) ret={r.ret} {r.message}')
@@ -325,7 +329,7 @@ class PickPlaceNode(Node):
         return res
 
     def _grasp_ok(self, name, src):
-        if not self.holding():
+        if self.P('verify_grasp') == 'vacuum' and not self.holding():
             return False
         if name in self.truth:                       # en sim se puede comprobar que la pieza subió
             time.sleep(0.2)
