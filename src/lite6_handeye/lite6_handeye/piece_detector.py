@@ -146,16 +146,21 @@ def detect_cubes(bgr, T_base_opt, K, D, zone_center, zone_size, size, table_z=0.
     return sorted(out, key=lambda d: (round(d['x'], 2), d['y']))
 
 
-def segment_diff(bgr, ref_bgr, roi, thr=22.0, w_light=0.35, min_area=400):
+def segment_diff(bgr, ref_bgr, roi, thr=22.0, w_light=0.35, min_area=400, min_sat=None):
     """Contornos de lo que cambió respecto de una foto de referencia de la zona vacía, tomada desde la
     MISMA pose (funciona sobre fondos con textura, como un ArUco). En Lab se le da menos peso a la
-    luminosidad para no tomar sombras como pieza."""
+    luminosidad para no tomar sombras como pieza. min_sat (0-255, HSV): solo cuenta lo saturado; así los
+    bordes de alto contraste del ArUco (desalineo de pocos px con la referencia) no se pegan a una pieza
+    de color que lo toque. Mesa, cinta y ArUco: S <= 30; cubos de color: S >= 147."""
     a = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
     b = cv2.cvtColor(ref_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
     d = a - b
     d[..., 0] *= w_light
     dist = cv2.GaussianBlur(np.linalg.norm(d, axis=2), (5, 5), 0)
-    m = ((dist > thr) & (roi > 0)).astype(np.uint8) * 255
+    m = (dist > thr) & (roi > 0)
+    if min_sat is not None:
+        m &= cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)[..., 1] > min_sat
+    m = m.astype(np.uint8) * 255
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
     cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
@@ -163,10 +168,10 @@ def segment_diff(bgr, ref_bgr, roi, thr=22.0, w_light=0.35, min_area=400):
 
 
 def detect_cubes_diff(bgr, ref_bgr, T_base_opt, K, D, zone_center, zone_size, size, table_z=0.0,
-                      thr=22.0, max_residual_px=3.0):
+                      thr=22.0, max_residual_px=3.0, min_sat=None):
     """Como detect_cubes, pero segmentando por diferencia con la foto de la zona vacía."""
     roi = zone_mask(bgr.shape, T_base_opt, K, D, zone_center, zone_size, table_z, margin=0.02)
-    cnts, _ = segment_diff(bgr, ref_bgr, roi, thr)
+    cnts, _ = segment_diff(bgr, ref_bgr, roi, thr, min_sat=min_sat)
     out = []
     for c in cnts:
         pose, res = fit_cube(c, size, T_base_opt, K, D, table_z)

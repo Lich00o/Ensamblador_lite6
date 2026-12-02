@@ -65,6 +65,7 @@ class HandoverNode(Node):
         d('table_z', 0.0)
         d('piece_size_m', 0.029)
         d('max_residual_px', 8.0)
+        d('min_saturation', 70)          # piezas de color: S HSV > esto (mesa/cinta/ArUco <= 30)
         d('search_size_m', [0.30, 0.30])   # área de búsqueda alrededor del ArUco (la recorta la imagen)
         d('contact_nm', 1.5)          # desvío de par en J1-J3 (N·m) que cuenta como contacto
         d('contact_s', 0.05)          # corto: un empujón fuerte dispara la protección de colisión (err 31)
@@ -266,14 +267,17 @@ class HandoverNode(Node):
         bgr = self.grab_bgr()
         T_obs = pp.lite6_fk(self.q()) @ self.X
         found = det.detect_cubes_diff(bgr, self.ref, T_obs, K, Dd, self.zone_c, list(self.P('search_size_m')),
-                                      self.size, self.table_z, max_residual_px=self.P('max_residual_px'))
+                                      self.size, self.table_z, max_residual_px=self.P('max_residual_px'),
+                                      min_sat=self.P('min_saturation'))
         if not found:
             raise Abort('no veo ninguna pieza desde la pose de observación')
-        # el ArUco es solo la referencia: la pieza puede estar desplazada; se toma la más cercana a él
-        best = min(found, key=lambda f: np.hypot(f['x'] - self.zone_c[0], f['y'] - self.zone_c[1]))
+        # el ArUco es solo la referencia: la pieza puede estar desplazada; se toma la alcanzable más cercana
+        reach = [f for f in found if np.hypot(f['x'], f['y']) <= 0.42]
+        self.log(f'{len(found)} pieza(s), {len(reach)} al alcance (radio 420 mm)')
+        if not reach:
+            raise Abort('ninguna pieza al alcance (radio 420 mm)')
+        best = min(reach, key=lambda f: np.hypot(f['x'] - self.zone_c[0], f['y'] - self.zone_c[1]))
         x, y = best['x'], best['y']
-        if np.hypot(x, y) > 0.42:
-            raise Abort(f'pieza en x={1000 * x:.0f} y={1000 * y:.0f} mm: fuera del alcance (radio 425 mm)')
         self.log(f'pieza en x={1000 * x:.1f} y={1000 * y:.1f} mm')
         yaw = pp.wrap(np.arctan2(y, x))
         seed = self.q()
