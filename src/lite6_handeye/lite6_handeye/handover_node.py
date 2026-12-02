@@ -300,7 +300,7 @@ class HandoverNode(Node):
         T_obs = pp.lite6_fk(self.q()) @ self.X
         found = det.detect_cubes_diff(bgr, self.ref, T_obs, K, Dd, self.zone_c, list(self.P('search_size_m')),
                                       self.size, self.table_z, max_residual_px=self.P('max_residual_px'),
-                                      min_sat=self.P('min_saturation'))
+                                      min_sat=self.P('min_saturation'), fit_height=True)
         if not found:
             raise Abort('no veo ninguna pieza desde la pose de observación')
         # el ArUco es solo la referencia: la pieza puede estar desplazada; se toma la alcanzable más cercana
