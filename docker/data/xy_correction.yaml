@@ -1,0 +1,14 @@
+# Corrección XY de la cadena cámara -> robot, medida a mano con touch_test.py (2026-12-02, calibración
+# hand-eye del mismo día). Error = posición real de la punta - objetivo:
+#   e(p) = b + M (p - p0)   [mm];   orden a mandar: p - e(p)
+# Medido sobre esquinas del ChArUco en x 255-347, y -71..80 mm (punto 5 central de validación:
+# predijo bien con ~0.25 mm). Fuera de ese rango es extrapolación: validar con aruco_go.py.
+p0_mm: [301.0, 4.4]
+b_mm: [-0.31, 2.25]
+M: [[0.0154, -0.0089],
+    [0.0030, -0.0099]]
+puntos:   # (x, y) mm -> error medido (ex, ey) mm
+  - {p: [254.6, 78.6], e: [-2.0, 1.5]}
+  - {p: [344.6, 80.2], e: [0.0, 1.5]}
+  - {p: [347.4, -69.8], e: [0.75, 3.25]}
+  - {p: [257.4, -71.4], e: [0.0, 2.75]}
