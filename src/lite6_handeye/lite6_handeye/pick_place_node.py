@@ -93,6 +93,7 @@ class PickPlaceNode(Node):
         cb = ReentrantCallbackGroup()
         self.q = None
         self.truth = {}                   # pieza -> (xyz, yaw) de Gazebo (solo sim)
+        self.n_late = 0                   # trayectorias que llegaron después de goal_time (aceptadas)
         self.img, self.info = None, None
         self.create_subscription(JointState, '/joint_states', self._on_js, 10, callback_group=cb)
         if P('piece_source') == 'sim' or P('sim_truth'):
@@ -148,6 +149,19 @@ class PickPlaceNode(Node):
         if not h.accepted:
             raise pp.PlanError('trayectoria rechazada por el controlador')
         r = self._wait(h.get_result_async(), timeout=times[-1] + 10.0).result
+        if r.error_code == FollowJointTrajectory.Result.GOAL_TOLERANCE_VIOLATED:
+            # el controlador da 0.5 s (goal_time) para quedar a < 0.01 rad; en Gazebo el seguimiento
+            # por velocidad a veces tarda más en asentarse. Si llega poco después, la trayectoria
+            # sirvió; si no, es un error real.
+            target = np.asarray(qs[-1], float)
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 1.5:
+                if np.max(np.abs(self.q - target)) < 0.01:
+                    self.n_late += 1
+                    return
+                time.sleep(0.02)
+            raise pp.PlanError(f'trayectoria falló: {r.error_code} {r.error_string} (error final '
+                               f'{np.degrees(np.max(np.abs(self.q - target))):.2f}°)')
         if r.error_code != 0:
             raise pp.PlanError(f'trayectoria falló: {r.error_code} {r.error_string}')
 
@@ -309,6 +323,7 @@ class PickPlaceNode(Node):
         self.size = float(self.P('piece.size'))
         self.table_z = float(self.P('table.z'))
         self.tower = []
+        self.n_late = 0
         if self.vision:
             e = [float(v) for v in self.P('calib_perturb')]
             self.X = self.X_file @ T_from_xyz_rpy(e[:3], np.radians(e[3:]))
@@ -362,7 +377,7 @@ class PickPlaceNode(Node):
         ok = int(np.sum(xy <= 3.0))
         return (f'{ok}/{len(measured)} transferencias con error XY <= 3 mm | XY medio {xy.mean():.2f} mm, '
                 f'máx {xy.max():.2f} mm | Z máx {max(abs(x["z_mm"]) for x in measured):.2f} mm | '
-                f'yaw máx {max(x["yaw_deg"] for x in measured):.2f}°')
+                f'yaw máx {max(x["yaw_deg"] for x in measured):.2f}° | llegadas tardías {self.n_late}')
 
     def _report(self, rnd, phase, res, results):
         res.update({'round': rnd + 1, 'phase': phase})

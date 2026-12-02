@@ -8,7 +8,7 @@ todas acumulan muestras parejas aunque se corte antes. Guarda cada transferencia
 ranking lo hace analyze_pick_experiments.py.
 
 Requiere la sim (pick_place.sdf) y ROS_DOMAIN_ID de la sim. Uso (en lite6_gpu):
-  pick_experiments.py @<epoch fin>   |   pick_experiments.py <pasadas>
+  [GRID=acotada] pick_experiments.py @<epoch fin>   |   pick_experiments.py <pasadas>
 Si el nodo pick_place no corre, lo lanza (y lo relanza si se cae).
 """
 
@@ -31,13 +31,14 @@ CFG = '/ws/src/lite6_handeye/config'
 OUT_DIR = os.path.expanduser('~/.ros/lite6_handeye/experiments')
 # error de calibración parecido al hand-eye real (1.93 mm / 0.29° RMS): [x y z (m) roll pitch yaw (°)]
 CALIB = {'perfecta': [0.0] * 6, 'real': [0.0012, -0.0012, 0.0009, 0.20, -0.15, 0.15]}
-GRID = {
-    'observe_height_m': [0.20, 0.25, 0.30],
-    'refine_observe': [False, True],
-    'linear_speed': [0.05, 0.10],
-    'joint_speed': [0.8, 1.5],
-    'calib': list(CALIB),
+GRIDS = {
+    'completa': {'observe_height_m': [0.20, 0.25, 0.30], 'refine_observe': [False, True],
+                 'linear_speed': [0.05, 0.10], 'joint_speed': [0.8, 1.5], 'calib': list(CALIB)},
+    # 2026-12-02: 1.5 rad/s descartado (aborta el controlador); con calibración perfecta todo da ~0.1 mm
+    'acotada': {'observe_height_m': [0.20, 0.25, 0.30], 'refine_observe': [False, True],
+                'linear_speed': [0.05, 0.10], 'joint_speed': [0.8], 'calib': ['real']},
 }
+GRID = GRIDS[os.environ.get('GRID', 'completa')]
 
 
 def configs():
