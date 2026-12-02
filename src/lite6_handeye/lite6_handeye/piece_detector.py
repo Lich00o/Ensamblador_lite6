@@ -159,7 +159,7 @@ def detect_cubes(bgr, T_base_opt, K, D, zone_center, zone_size, size, table_z=0.
     return sorted(out, key=lambda d: (round(d['x'], 2), d['y']))
 
 
-def segment_diff(bgr, ref_bgr, roi, thr=22.0, w_light=0.35, min_area=400, min_sat=None):
+def segment_diff(bgr, ref_bgr, roi, thr=22.0, w_light=0.35, min_area=400, min_sat=None, hue=None, hue_tol=15):
     """Contornos de lo que cambió respecto de una foto de referencia de la zona vacía, tomada desde la
     MISMA pose (funciona sobre fondos con textura, como un ArUco). En Lab se le da menos peso a la
     luminosidad para no tomar sombras como pieza. min_sat (0-255, HSV): solo cuenta lo saturado; así los
@@ -177,8 +177,13 @@ def segment_diff(bgr, ref_bgr, roi, thr=22.0, w_light=0.35, min_area=400, min_sa
         d[..., 0] *= w_light
         dist = cv2.GaussianBlur(np.linalg.norm(d, axis=2), (5, 5), 0)
         m = (dist > thr) & (roi > 0)
-    if min_sat is not None:
-        m &= cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)[..., 1] > min_sat
+    if min_sat is not None or hue is not None:
+        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+        if min_sat is not None:
+            m &= hsv[..., 1] > min_sat
+        if hue is not None:                 # solo un color (p. ej. el cubo de arriba de una pila de colores)
+            dh = np.abs(hsv[..., 0].astype(np.int16) - int(hue))
+            m &= np.minimum(dh, 180 - dh) <= hue_tol
     m = m.astype(np.uint8) * 255
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
@@ -186,11 +191,22 @@ def segment_diff(bgr, ref_bgr, roi, thr=22.0, w_light=0.35, min_area=400, min_sa
     return [c.reshape(-1, 2).astype(np.float32) for c in cnts if cv2.contourArea(c) >= min_area], m
 
 
+def dominant_hue(bgr, center_uv, min_sat=120, r=15):
+    """Tono (HSV, 0-179) de los píxeles saturados alrededor de center_uv: el color del cubo visto ahí."""
+    u, v = int(round(center_uv[0])), int(round(center_uv[1]))
+    hsv = cv2.cvtColor(bgr[max(0, v - r):v + r + 1, max(0, u - r):u + r + 1], cv2.COLOR_BGR2HSV).reshape(-1, 3)
+    h = hsv[hsv[:, 1] > min_sat, 0].astype(float)
+    if len(h) < 20:
+        return None
+    ang = h * np.pi / 90.0                  # media circular (el rojo cruza 0/180)
+    return float((np.degrees(np.arctan2(np.sin(ang).mean(), np.cos(ang).mean())) / 2.0) % 180.0)
+
+
 def detect_cubes_diff(bgr, ref_bgr, T_base_opt, K, D, zone_center, zone_size, size, table_z=0.0,
-                      thr=22.0, max_residual_px=3.0, min_sat=None, fit_height=False):
+                      thr=22.0, max_residual_px=3.0, min_sat=None, fit_height=False, hue=None):
     """Como detect_cubes, pero segmentando por diferencia con la foto de la zona vacía."""
     roi = zone_mask(bgr.shape, T_base_opt, K, D, zone_center, zone_size, table_z, margin=0.02)
-    cnts, _ = segment_diff(bgr, ref_bgr, roi, thr, min_sat=min_sat)
+    cnts, _ = segment_diff(bgr, ref_bgr, roi, thr, min_sat=min_sat, hue=hue)
     out = []
     for c in cnts:
         pose, res = fit_cube(c, size, T_base_opt, K, D, table_z, fit_height)

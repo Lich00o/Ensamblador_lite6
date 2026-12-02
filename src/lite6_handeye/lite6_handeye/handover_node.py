@@ -238,8 +238,13 @@ class HandoverNode(Node):
         time.sleep(1.0)
         bgr = self.grab_bgr()
         T = pp.lite6_fk(self.q()) @ self.X
+        # solo el color del cubo de arriba (el que se ve en el centro, justo debajo de la cámara): si la pila
+        # es de colores y está algo corrida, el borde del cubo de abajo no se suma a la silueta
+        c_uv = det.project([[x, y, self.table_z + self.size]], T, K, Dd)[0]
+        hue = det.dominant_hue(bgr, c_uv)
         found = det.detect_cubes_diff(bgr, None, T, K, Dd, [x, y], [0.10, 0.10], self.size, self.table_z,
-                                      max_residual_px=self.P('max_residual_px'), min_sat=120, fit_height=True)
+                                      max_residual_px=self.P('max_residual_px'), min_sat=120, fit_height=True,
+                                      hue=hue)
         if not found:
             raise Abort('de cerca no veo la pieza')
         f = min(found, key=lambda f: np.hypot(f['x'] - x, f['y'] - y))
@@ -298,8 +303,9 @@ class HandoverNode(Node):
         time.sleep(1.0)
         bgr = self.grab_bgr()
         T_obs = pp.lite6_fk(self.q()) @ self.X
+        # solo ubica las piezas (la vista de cerca las valida): una pila de colores algo corrida calza peor
         found = det.detect_cubes_diff(bgr, self.ref, T_obs, K, Dd, self.zone_c, list(self.P('search_size_m')),
-                                      self.size, self.table_z, max_residual_px=self.P('max_residual_px'),
+                                      self.size, self.table_z, max_residual_px=2 * self.P('max_residual_px'),
                                       min_sat=self.P('min_saturation'), fit_height=True)
         if not found:
             raise Abort('no veo ninguna pieza desde la pose de observación')
