@@ -3,7 +3,7 @@
 
 La pieza se detecta por diferencia con la foto de la zona vacía (zone_learn.py) desde la misma pose.
   real_pick_test.py detect          # mira la zona y detecta (solo se mueve a la pose de observación)
-  real_pick_test.py pick [--corr]   # detecta, agarra, levanta 10 cm, sostiene, vuelve a apoyar y suelta;
+  real_pick_test.py pick [--corr] [--lado 0.029] [--max-res 8]   # detecta, agarra, levanta 10 cm, sostiene, vuelve a apoyar y suelta;
                                     # al final vuelve a detectar y mide cuánto se movió la pieza
 Imagen anotada: docker/data/real_detect.png. --corr aplica xy_correction.yaml (extrapolado en esta zona).
 """
@@ -27,7 +27,13 @@ from lite6_handeye import pick_place as pp
 from lite6_handeye.image_conv import image_to_numpy, to_bgr
 
 D = '/home/ubuntu/.ros/lite6_handeye/'
-TCP, TABLE_Z, SIZE = 0.071, 0.0, 0.030
+def _opt(name, default):
+    return float(sys.argv[sys.argv.index(name) + 1]) if name in sys.argv else default
+
+
+TCP, TABLE_Z = 0.071, 0.0
+SIZE = _opt('--lado', 0.029)            # cubo verde real: el ajuste da ~29 mm (30 nominal, bordes redondeados)
+MAX_RES = _opt('--max-res', 8.0)        # px; el real no calza tan perfecto como la sim (3 px)
 PRESS, LIFT, APPROACH, LIN, JV = 0.002, 0.10, 0.05, 0.02, 0.3
 ZONE_SIZE = [0.08, 0.08]
 J = [f'joint{i}' for i in range(1, 7)]
@@ -118,7 +124,7 @@ def detect(tag):
     T = pp.lite6_fk(st['q']) @ X
     roi = det.zone_mask(bgr.shape, T, K, Dd, center, ZONE_SIZE, TABLE_Z, margin=0.02)
     cnts, mask = det.segment_diff(bgr, ref, roi)
-    found = det.detect_cubes_diff(bgr, ref, T, K, Dd, center, ZONE_SIZE, SIZE, TABLE_Z)
+    found = det.detect_cubes_diff(bgr, ref, T, K, Dd, center, ZONE_SIZE, SIZE, TABLE_Z, max_residual_px=MAX_RES)
     vis = bgr.copy()
     vis[mask > 0] = (0.5 * vis[mask > 0] + [0, 0, 127]).astype(np.uint8)       # cambio = rojizo
     for c in cnts:
