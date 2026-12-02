@@ -93,3 +93,20 @@ error va a venir de la calibración hand-eye (hoy 1.93 mm) y de la detección po
 | Detección del cubo verde | Diferencia con la foto vacía + ajuste de silueta: mejor con lado 29 mm (residuo ~4–5 px) |
 | Primer pick | `real_pick_test.py`: lo levantó 10 cm y lo devolvió a 0.3 mm de donde estaba |
 | Entrega a la persona | `handover_test.py`: persona más cercana a 0.7 m, giro hacia ella, tirón detectado con 5.07 N·m sobre la base de J1–J3 (umbral 1.5), vacío apagado y retirada |
+
+### Entrega con el nodo `handover` (2026-12-02)
+
+`handover_real.sh` lanza el `person_tracker` (sin cambios, en pausa, sin ir a vigilancia al inicio) y el
+nodo `handover`; `ros2 service call /handover/deliver std_srvs/srv/Trigger` lanza una entrega y
+`handover_loop.sh N` la repite. Estado en `/handover/state`.
+
+| Hallazgo en el robot real | Solución |
+|---|---|
+| Al mirar hacia arriba, el conector del cable de la ventosa chocaba con el antebrazo: err 31 (colisión), err 22 y J5 sobrecalentada (err 15, hubo que dejarla enfriar) | `camera_roll_180` en el tracker: cámara girada 180° (J6 + 180°) como cámara virtual (imagen rotada, X con giro en z, K reflejada). Cámara a 0.46 m en la entrega para que J5 no llegue a su límite |
+| La ventosa no sujeta para tirar: la persona aprieta la pieza contra ella | Contacto = desvío de par J1-J3 > 1.5 N·m o desplazamiento > 0.2° con el tracker sin comandos (topic y acción del controlador); suelta al instante si el par pasa 3 N·m. Según el intento avisa el par o solo el desplazamiento |
+| Bordes del ArUco y piezas que lo tocan se fusionaban en la detección por diferencia | Filtro de saturación (S > 70): mesa, cinta y ArUco S <= 30, cubos S >= 147 |
+| El ArUco es solo referencia | Se busca en toda la vista y se toma la pieza alcanzable (radio 420 mm) más cercana al ArUco |
+
+Validación: 6 entregas completas sin error del robot con la cámara girada (cubos rojo, verde y azul),
+45-57 s cada una. Sensibilidad de colisión del robot en 2 (en tiempo de ejecución, vuelve a 3 al apagarlo).
+
