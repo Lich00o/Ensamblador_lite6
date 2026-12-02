@@ -6,24 +6,10 @@ cd /ws
 colcon build --symlink-install --packages-select lite6_handeye
 source /ws/install/setup.bash
 
-pkill -9 -f "[w]alk_person.py" 2>/dev/null || true
-pkill -9 -f "[p]erson_tracker" 2>/dev/null || true
-pkill -9 -f "[p]ublish_calibration" 2>/dev/null || true
-pkill -9 -f "[c]haruco_detector" 2>/dev/null || true
-pkill -9 -f "[s]im_gazebo.launch.py" 2>/dev/null || true
-pkill -9 -f "[b]ringup.launch.py" 2>/dev/null || true
-pkill -9 -f "[o]rbbec_uvc" 2>/dev/null || true
-pkill -9 -f "[r]viz2" 2>/dev/null || true
-pkill -9 -f "[g]z sim" 2>/dev/null || true
-pkill -9 -f "[r]uby.*gz" 2>/dev/null || true
-pkill -9 -f "[p]arameter_bridge" 2>/dev/null || true
-pkill -9 -f "[m]ove_group" 2>/dev/null || true
-pkill -9 -f "[r]obot_state_publisher" 2>/dev/null || true
-pkill -9 -f "[s]tatic_transform_publisher" 2>/dev/null || true
-pkill -9 -f "[r]os2_control_node" 2>/dev/null || true
-pkill -9 -f "[x]arm_driver_node" 2>/dev/null || true
-pkill -9 -f "[j]oint_state_publisher" 2>/dev/null || true
-pkill -9 -f "[s]witch_controller" 2>/dev/null || true   # jtc_streaming.sh colgado de una corrida anterior
+# Detener lo que corra en el dominio del robot real (ROS_DOMAIN_ID del contenedor, 42) sin tocar la
+# simulación (43): viven en el mismo contenedor con procesos del mismo nombre, y un pkill por nombre
+# mataba también la sim. sim_stop.sh identifica los procesos por su ROS_DOMAIN_ID.
+bash "$(dirname "$0")/sim_stop.sh" "${ROS_DOMAIN_ID:-42}"
 # el daemon de ros2 guarda los nodos recién matados: "ros2 param get" respondería "Node not found"
 ros2 daemon stop >/dev/null 2>&1 || true
 sleep 2
