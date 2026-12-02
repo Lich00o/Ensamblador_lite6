@@ -226,7 +226,10 @@ def generate_launch_description():
         DeclareLaunchArgument('camera_intrinsics', default_value='',
                               description='Intrínsecos de la cámara RGB, p. ej. ~/.ros/lite6_handeye/orbbec_intrinsics.yaml'),
         DeclareLaunchArgument('camera_distortion', default_value='false',
-                              description='true: simular también la distorsión de camera_intrinsics'),
+                              description='true: simular también la distorsión de camera_intrinsics. '
+                                          'Ojo: gz no usa la misma convención que OpenCV (con la del '
+                                          'Orbbec la detección empeora de ~0.15 a ~1 mm en los bordes); '
+                                          'dejar en false salvo para estudiar ese efecto'),
         DeclareLaunchArgument(
             'person_usd', default_value='',
             description='Ruta a archivo .usd/.usda/.usdc/.usdz de persona (vacío: auto en ~/.ros/lite6_handeye/person_usd/)'),

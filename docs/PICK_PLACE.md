@@ -48,6 +48,21 @@ docker exec -e ROS_DOMAIN_ID=43 lite6_gpu bash -c "source /ws/install/setup.bash
 
 Cada colocación se publica en `/pick_place/results` (JSON) y la respuesta de `~/run` trae el resumen.
 
+## Simulación con la cámara del robot real
+
+Para que la simulación vea como el robot real, lanzarla con la calibración y los intrínsecos reales:
+
+```bash
+ros2 launch lite6_handeye sim_gazebo.launch.py world:=pick_place.sdf gui:=false rviz:=false person_usd:=none \
+  camera_x:=/home/ubuntu/.ros/lite6_handeye/lite6_zed_calib.yaml \
+  camera_intrinsics:=/home/ubuntu/.ros/lite6_handeye/orbbec_intrinsics.yaml
+```
+
+El soporte (cuna v3 + tapa) y la ventosa sobre el disco de 10 mm ya son los del adaptador real.
+Gazebo renderiza con fx, fy, cx y cy reales (verificado: la detección da 0.12–0.15 mm). La distorsión
+(`camera_distortion:=true`) **no** se usa: gz la aplica con otra convención que OpenCV, y la
+detección empeora a 0.3–1 mm en los bordes por ese desajuste, que no existe en el robot real.
+
 ## Resultados
 
 | Prueba | Transferencias | Error XY | Reintentos | Tiempo |
