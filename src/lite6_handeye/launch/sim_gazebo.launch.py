@@ -69,6 +69,14 @@ def _setup(context):
         # 200 Hz (xarm_gazebo usa 1000): /tf a 1000 Hz satura los listeners de TF en Python
         update_rate=200,
         use_sim_time=True, robot_type='lite')
+    # gz_ros2_control sigue la posición con una velocidad = ganancia * error (0.1 por defecto); las
+    # articulaciones de xarm_description tienen friction="1.0" y con esa ganancia el brazo se frenaba
+    # 0.6-12° antes del destino (abortos por goal_time_tolerance). El servo real no tiene ese problema.
+    with open(ros2_control_params) as f:
+        rc = yaml.safe_load(f)
+    rc.setdefault('/**', {}).setdefault('ros__parameters', {})['position_proportional_gain'] = 10.0
+    with open(ros2_control_params, 'w') as f:
+        yaml.safe_dump(rc, f)
     moveit_config = MoveItConfigsBuilder(
         context=context, controllers_name='fake_controllers', dof='6', robot_type='lite', prefix='',
         hw_ns='ufactory', limited='true', attach_to='world', attach_xyz='"0 0 0"', attach_rpy='"0 0 0"',
