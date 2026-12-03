@@ -29,6 +29,7 @@ import rclpy
 import yaml
 from builtin_interfaces.msg import Duration
 from control_msgs.action import FollowJointTrajectory
+from control_msgs.msg import JointTrajectoryControllerState
 from action_msgs.msg import GoalStatus, GoalStatusArray
 from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rcl_interfaces.srv import SetParameters
@@ -73,9 +74,11 @@ class HandoverNode(Node):
         d('wide_min_saturation', 120)    # sin foto de referencia: cinta verde S ~99, cubos >= 147
         d('search_size_m', [0.50, 0.50])   # área de búsqueda alrededor del ArUco (la recorta la imagen)
         d('contact_nm', 1.5)          # desvío de par en J1-J3 (N·m) que cuenta como contacto
-        d('contact_s', 0.05)          # corto: un empujón fuerte dispara la protección de colisión (err 31)
+        d('contact_s', 0.3)           # contacto sostenido (s) para soltar, ya con el seguimiento en pausa
+        d('settle_s', 0.4)            # tras pausar, espera a que se vaya el pico de par de la frenada
         d('wait_s', 60.0)
-        d('push_deg', 0.2)            # desplazamiento (°) que cuenta como empuje: en reposo ~0.03°, empujando
+        d('push_deg', 0.2)            # error de seguimiento del controlador (°) que cuenta como empuje: en reposo
+        #                               ~0.016°; con el brazo quieto lo causa solo una fuerza externa. Antes: desplazamiento
         #                               sube ~0.1°/s hasta que salta la protección del robot (~0.5°); el par
         #                               casi no cambia antes de eso
         d('quiet_s', 0.8)             # s sin comandos del tracker antes de medir la base
@@ -130,6 +133,10 @@ class HandoverNode(Node):
         self.goal_active = False
         self.create_subscription(JointTrajectory, P('tracker_cmd_topic'),
                                  lambda m: setattr(self, 'last_cmd', time.monotonic()), 10, callback_group=cb)
+        # error de seguimiento (referencia - posición real): un empujón lo hace crecer, un movimiento propio no
+        self.ctrl_err = 0.0
+        self.create_subscription(JointTrajectoryControllerState, '/lite6_traj_controller/controller_state',
+                                 self._on_ctrl_state, 50, callback_group=cb)
         self.create_subscription(GoalStatusArray, '/lite6_traj_controller/follow_joint_trajectory/_action/status',
                                  self._on_goal_status, 10, callback_group=cb)
         self.pub_state = self.create_publisher(String, '~/state', 10)
@@ -150,6 +157,10 @@ class HandoverNode(Node):
         e = np.array([eff[j] for j in J]) if eff else np.full(6, np.nan)
         with self.lock:
             self.hist.append((time.monotonic(), q, e))
+
+    def _on_ctrl_state(self, m):
+        if len(m.error.positions):
+            self.ctrl_err = float(np.max(np.abs(m.error.positions)))
 
     def _on_goal_status(self, m):
         # solo se publica al cambiar de estado: se guarda si hay una meta en curso
@@ -349,10 +360,13 @@ class HandoverNode(Node):
         self.set_tracking(True)
         self.log('siguiendo a la persona más cercana: acercá la mano y apretá la pieza contra la ventosa')
 
-        # 3) esperar el contacto
+        # 3) esperar el contacto. Señales con el tracker sin comandos (topic ni acción): desvío de par J1-J3
+        # respecto de la base y error de seguimiento del controlador. Un primer indicio solo pausa el seguimiento;
+        # se suelta si el contacto sigue tras asentarse la frenada (settle_s) durante contact_s: el pico de par
+        # de un arranque o una frenada del tracker dura menos (soltó sin contacto con el criterio anterior)
         thr, push = self.P('contact_nm'), np.radians(self.P('push_deg'))
         t_end = time.monotonic() + self.P('wait_s')
-        base, t_over, t_calm, tracking, released = None, None, None, True, False
+        base, t_over, t_calm, t_pause, tracking, released = None, None, None, None, True, False
         trace = []
         while time.monotonic() < t_end:
             time.sleep(0.02)
@@ -371,30 +385,35 @@ class HandoverNode(Node):
                 continue
             de = float(np.max(np.abs(effs[-5:, :3].mean(0) - base[1][:3])))
             dq = float(np.max(np.abs(qs[-5:].mean(0) - base[0])))
-            trace.append((time.monotonic(), de, np.degrees(dq), tracking))
-            if tracking and (de > thr / 2 or dq > push / 2):
-                self.set_tracking(False)              # una mano en la pieza: el brazo no se mueve más
-                tracking = False
-                self.log(f'contacto incipiente (par {de:.2f} N·m, desplazamiento {np.degrees(dq):.1f}°): '
-                         'seguimiento en pausa')
-            if de > thr or dq > push:
+            err = self.ctrl_err
+            trace.append((time.monotonic(), de, np.degrees(dq), tracking, np.degrees(err)))
+            sig = f'par {de:.2f} N·m, error {np.degrees(err):.2f}°, desplazamiento {np.degrees(dq):.1f}°'
+            if tracking:
+                if de > thr / 2 or err > push / 2:
+                    self.set_tracking(False)          # posible mano en la pieza: el brazo no se mueve más
+                    tracking, t_pause, t_over, t_calm = False, time.monotonic(), None, None
+                    self.log(f'contacto incipiente ({sig}): seguimiento en pausa')
+                continue
+            if time.monotonic() - t_pause < self.P('settle_s'):
+                continue
+            if de > thr or err > push:
                 t_over = t_over or time.monotonic()
-                if de > 2 * thr or time.monotonic() - t_over >= self.P('contact_s'):
-                    self.log(f'contacto (par {de:.2f} N·m, desplazamiento {np.degrees(dq):.1f}°): suelto la pieza')
+                t_calm = None
+                if time.monotonic() - t_over >= self.P('contact_s'):
+                    self.log(f'contacto ({sig}): suelto la pieza')
                     self.vacuum(False)
                     released = True
                     break
+                continue
+            t_over = None
+            if de < thr / 2 and err < push / 4:      # (si el tracker alcanzó a mover el brazo, la base
+                t_calm = t_calm or time.monotonic()     # de par cambia un poco: no exigir < umbral/4)
+                if time.monotonic() - t_calm > 3.0:
+                    self.set_tracking(True)           # nadie tomó la pieza (o fue el propio movimiento)
+                    tracking, base, t_calm = True, None, None
+                    self.log('sin contacto: sigo a la persona')
             else:
-                t_over = None
-            if not tracking:
-                if de < thr / 4 and dq < push / 4:
-                    t_calm = t_calm or time.monotonic()
-                    if time.monotonic() - t_calm > 3.0:
-                        self.set_tracking(True)       # la mano se fue sin tomar la pieza
-                        tracking, base, t_calm = True, None, None
-                        self.log('sin contacto: sigo a la persona')
-                else:
-                    t_calm = None
+                t_calm = None
         if trace:
             np.save(self.P('data_dir') + 'handover_trace.npy', np.array(trace, dtype=float))
 
