@@ -16,7 +16,7 @@ import sys
 from dataclasses import dataclass, field
 
 import numpy as np
-from pxr import Usd, UsdGeom, UsdPhysics
+from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
 
 @dataclass
@@ -37,6 +37,7 @@ class Joint:
     anchor1: np.ndarray | None    # ... y desde body1 (deben coincidir con el ensamble armado)
     axis: str | None = None
     limits: tuple | None = None
+    axis_world: np.ndarray | None = None   # eje de la unión en el mundo (rotación/prismática)
 
 
 @dataclass
@@ -105,8 +106,78 @@ def load(path: str) -> Assembly:
             jj = cls(p)
             jt.axis = str(jj.GetAxisAttr().Get())
             jt.limits = (jj.GetLowerLimitAttr().Get(), jj.GetUpperLimitAttr().Get())
+            e = {'X': [1.0, 0, 0], 'Y': [0, 1.0, 0], 'Z': [0, 0, 1.0]}.get(jt.axis, [0, 0, 1.0])
+            q = j.GetLocalRot0Attr().Get()
+            Rj = np.eye(3) if q is None else np.array(Gf.Matrix3d(Gf.Rotation(q)), dtype=float).T
+            Rb = np.eye(3) if T0 is None else T0[:3, :3] / np.linalg.norm(T0[:3, :3], axis=0)
+            jt.axis_world = Rb @ Rj @ np.array(e)
         asm.joints.append(jt)
     return asm
+
+
+def part_triangles(asm: Assembly, part: Part) -> np.ndarray:
+    """Triángulos (n, 3, 3) de la geometría de la pieza en el mundo (m): mallas, cubos y, si no hay, su caja."""
+    st = Usd.Stage.Open(asm.path) if not hasattr(asm, '_stage') else asm._stage
+    asm._stage = st
+    tris = []
+    for prim in Usd.PrimRange(st.GetPrimAtPath(part.path)):
+        T = _world(prim, asm.meters_per_unit)
+        if prim.IsA(UsdGeom.Mesh):
+            m = UsdGeom.Mesh(prim)
+            pts, cnt, idx = m.GetPointsAttr().Get(), m.GetFaceVertexCountsAttr().Get(), m.GetFaceVertexIndicesAttr().Get()
+            if not pts or not cnt:
+                continue
+            P = np.array(pts, dtype=float) * asm.meters_per_unit
+            P = P @ (T[:3, :3] / asm.meters_per_unit * asm.meters_per_unit).T + T[:3, 3]
+            k = 0
+            for c in cnt:
+                f = idx[k:k + c]
+                for i in range(1, c - 1):                 # abanico: polígonos -> triángulos
+                    tris.append(P[[f[0], f[i], f[i + 1]]])
+                k += c
+        elif prim.IsA(UsdGeom.Cube):
+            h = float(UsdGeom.Cube(prim).GetSizeAttr().Get() or 2.0) / 2 * asm.meters_per_unit
+            tris.extend(_box_tris(np.array([-h, -h, -h]), np.array([h, h, h]), T))
+    if not tris:                                      # sin geometría reconocida: su caja envolvente
+        h = part.size / 2
+        tris.extend(_box_tris(-h, h, part.T))
+    return np.array(tris)
+
+
+def _box_tris(lo, hi, T):
+    c = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+    c = c @ T[:3, :3].T + T[:3, 3]
+    faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    return [c[[a, b, d]] for a, b, cc, d in faces] + [c[[b, cc, d]] for a, b, cc, d in faces]
+
+
+def tree(asm: Assembly):
+    """Árbol de ensamble: (raíz, {pieza: (padre, unión)}) recorriendo las uniones desde la base (la unida al
+    mundo o, si no hay, la de más uniones). Las piezas sueltas quedan como raíces extra."""
+    adj = {k: [] for k in asm.parts}
+    root = None
+    for j in asm.joints:
+        if j.body0 in adj and j.body1 in adj:
+            adj[j.body0].append((j.body1, j))
+            adj[j.body1].append((j.body0, j))
+        elif (j.body0 is None) != (j.body1 is None):
+            root = j.body1 or j.body0
+    if root not in adj:
+        root = max(adj, key=lambda k: len(adj[k])) if adj else None
+    parent, order = {}, []
+    for start in [root] + [k for k in adj if k != root]:
+        if start is None or start in parent or start in order:
+            continue
+        parent[start] = (None, None)
+        queue = [start]
+        while queue:
+            v = queue.pop(0)
+            order.append(v)
+            for w, j in adj[v]:
+                if w not in parent:
+                    parent[w] = (v, j)
+                    queue.append(w)
+    return root, parent, order
 
 
 def validate(asm: Assembly, anchor_tol_m: float = 1e-3) -> list[str]:
