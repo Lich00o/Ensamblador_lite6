@@ -16,6 +16,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection  # noqa: E402
 
+from lite6_handeye import assembly_plan as ap  # noqa: E402
 from lite6_handeye import assembly_usd as au  # noqa: E402
 
 KIND_ES = {'fixed': 'fija', 'revolute': 'rotación', 'prismatic': 'prismática', 'spherical': 'esférica',
@@ -88,7 +89,8 @@ def render(path, out=None):
     issues = au.validate(asm)
     tris = {k: au.part_triangles(asm, p) for k, p in asm.parts.items()}
     cmap = plt.get_cmap('tab10')
-    colors = {k: cmap(i % 10) for i, k in enumerate(asm.parts)}
+    colors = {k: (p.color + (1.0,)) if p.color else cmap(i % 10) for i, (k, p) in enumerate(asm.parts.items())}
+    seq, p_issues, p_warns = ap.plan(asm)
     off, root, parent, order = explode_offsets(asm, tris)
 
     fig = plt.figure(figsize=(18, 7))
@@ -115,8 +117,13 @@ def render(path, out=None):
             jl = KIND_ES.get(j.kind, j.kind) + (f', eje {j.axis}' if j.axis else '') + \
                 (f', {j.limits[0]:g}..{j.limits[1]:g}' if j.limits and None not in j.limits else '')
             lines.append('    ' * depth[k] + f'└─ {p.name}  ({jl})  pos {pos} mm')
+    lines += ['', 'Factibilidad con ventosa (Lite 6):',
+              '  orden: ' + ' -> '.join(asm.parts[k].name for k in seq)]
+    lines += [f'  aviso: {w}' for w in p_warns]
+    lines += ['  FACTIBLE'] if not p_issues else [f'  ✗ {s}' for s in p_issues]
     lines += ['', 'Validación interna:'] + (['  OK: ensamble coherente'] if not issues else
                                              [f'  ✗ {s}' for s in issues])
+    issues = issues + p_issues
     ax3.text(0.0, 1.0, '\n'.join(lines), va='top', ha='left', family='monospace', fontsize=9,
              color='black' if not issues else 'darkred', transform=ax3.transAxes)
     for k in asm.parts:                                    # leyenda de colores

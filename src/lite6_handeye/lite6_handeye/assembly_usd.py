@@ -25,6 +25,7 @@ class Part:
     name: str
     T: np.ndarray                 # pose en el mundo del ensamble armado (4x4, metros)
     size: np.ndarray              # caja envolvente alineada a la pieza (m)
+    color: tuple | None = None    # displayColor de su geometría (rgb 0-1), si tiene
 
 
 @dataclass
@@ -78,6 +79,21 @@ def _anchor(joint, idx, T_body, mpu):
     return R @ p + T_body[:3, 3]
 
 
+def _display_color(prim):
+    for q in Usd.PrimRange(prim):
+        if q.IsA(UsdGeom.Gprim):
+            c = UsdGeom.Gprim(q).GetDisplayColorAttr().Get()
+            if c:
+                return tuple(float(v) for v in c[0])
+    return None
+
+
+def world_bounds(asm: Assembly, part: Part):
+    """Caja alineada al mundo (lo, hi) de la pieza en el ensamble armado (m)."""
+    pts = part_triangles(asm, part).reshape(-1, 3)
+    return pts.min(0), pts.max(0)
+
+
 def load(path: str) -> Assembly:
     st = Usd.Stage.Open(path)
     if st is None:
@@ -90,7 +106,8 @@ def load(path: str) -> Assembly:
         root = st.GetDefaultPrim() or st.GetPseudoRoot()
         prims = [c for c in root.GetChildren() if c.IsA(UsdGeom.Xformable) and not c.IsA(UsdPhysics.Joint)]
     for p in prims:
-        asm.parts[str(p.GetPath())] = Part(str(p.GetPath()), p.GetName(), _world(p, mpu), _local_bbox_size(p, mpu))
+        asm.parts[str(p.GetPath())] = Part(str(p.GetPath()), p.GetName(), _world(p, mpu), _local_bbox_size(p, mpu),
+                                           _display_color(p))
     for p in st.Traverse():
         if not p.IsA(UsdPhysics.Joint):
             continue
@@ -162,8 +179,8 @@ def tree(asm: Assembly):
             adj[j.body1].append((j.body0, j))
         elif (j.body0 is None) != (j.body1 is None):
             root = j.body1 or j.body0
-    if root not in adj:
-        root = max(adj, key=lambda k: len(adj[k])) if adj else None
+    if root not in adj:                               # sin unión al mundo: la base es la pieza más baja
+        root = min(adj, key=lambda k: world_bounds(asm, asm.parts[k])[0][2]) if adj else None
     parent, order = {}, []
     for start in [root] + [k for k in adj if k != root]:
         if start is None or start in parent or start in order:
