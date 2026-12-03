@@ -569,3 +569,52 @@ def test_piece_detector_estimates_stack_height():
         assert len(det) == 1
         assert abs(det[0]['height'] - 0.03 * n) < 2e-3, det[0]['height']
         assert np.hypot(det[0]['x'] - truth[0], det[0]['y'] - truth[1]) < 1e-3
+
+
+def _usd_assembly(path, anchor_err=0.0, loose=False, scale=1.0):
+    import pytest
+    pxr = pytest.importorskip('pxr')
+    from pxr import Gf, Usd, UsdGeom, UsdPhysics
+    st = Usd.Stage.CreateNew(str(path))
+    UsdGeom.SetStageUpAxis(st, UsdGeom.Tokens.z)
+    UsdGeom.SetStageMetersPerUnit(st, 1.0)
+    st.SetDefaultPrim(UsdGeom.Xform.Define(st, '/ens').GetPrim())
+
+    def body(name, z, s=1.0):
+        x = UsdGeom.Xform.Define(st, f'/ens/{name}')
+        x.AddTranslateOp().Set(Gf.Vec3d(0, 0, z))
+        if s != 1.0:
+            x.AddScaleOp().Set(Gf.Vec3f(s, s, s))
+        UsdGeom.Cube.Define(st, f'/ens/{name}/g').CreateSizeAttr(0.03)
+        UsdPhysics.RigidBodyAPI.Apply(x.GetPrim())
+        return x
+    a, b, c = body('base', 0.015), body('tapa', 0.045, scale), body('perno', 0.07)
+    j = UsdPhysics.RevoluteJoint.Define(st, '/ens/j1')
+    j.CreateBody0Rel().SetTargets([a.GetPath()])
+    j.CreateBody1Rel().SetTargets([b.GetPath()])
+    j.CreateAxisAttr('Z')
+    j.CreateLocalPos0Attr(Gf.Vec3f(0, 0, 0.015))
+    j.CreateLocalPos1Attr(Gf.Vec3f(0, 0, -0.015 + anchor_err))
+    if not loose:
+        f = UsdPhysics.FixedJoint.Define(st, '/ens/j2')
+        f.CreateBody0Rel().SetTargets([b.GetPath()])
+        f.CreateBody1Rel().SetTargets([c.GetPath()])
+        f.CreateLocalPos0Attr(Gf.Vec3f(0, 0, 0.015))
+        f.CreateLocalPos1Attr(Gf.Vec3f(0, 0, -0.01))
+    st.GetRootLayer().Save()
+    return str(path)
+
+
+def test_assembly_usd_valid_and_broken(tmp_path):
+    from lite6_handeye import assembly_usd
+    asm = assembly_usd.load(_usd_assembly(tmp_path / 'ok.usda'))
+    assert assembly_usd.validate(asm) == []
+    assert {p.name for p in asm.parts.values()} == {'base', 'tapa', 'perno'}
+    assert {j.kind for j in asm.joints} == {'revolute', 'fixed'}
+    assert abs(asm.parts['/ens/tapa'].T[2, 3] - 0.045) < 1e-9
+    bad = assembly_usd.validate(assembly_usd.load(_usd_assembly(tmp_path / 'a.usda', anchor_err=0.004)))
+    assert any('anclajes no coinciden' in s for s in bad)
+    bad = assembly_usd.validate(assembly_usd.load(_usd_assembly(tmp_path / 'l.usda', loose=True)))
+    assert any('sin unión entre sí' in s for s in bad)
+    bad = assembly_usd.validate(assembly_usd.load(_usd_assembly(tmp_path / 's.usda', scale=1.1)))
+    assert any('escala' in s for s in bad)
