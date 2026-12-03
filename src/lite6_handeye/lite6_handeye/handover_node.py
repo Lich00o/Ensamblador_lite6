@@ -67,8 +67,11 @@ class HandoverNode(Node):
         d('piece_size_m', 0.029)
         d('max_residual_px', 8.0)
         d('near_view_m', 0.18)          # altura de la cámara justo encima de la pieza para medir su alto
-        d('min_saturation', 70)          # piezas de color: S HSV > esto (mesa/cinta/ArUco <= 30)
-        d('search_size_m', [0.30, 0.30])   # área de búsqueda alrededor del ArUco (la recorta la imagen)
+        d('min_saturation', 70)          # con foto de referencia: S HSV > esto (mesa/cinta/ArUco <= 30)
+        d('wide_view_m', 0.30)           # altura de la cámara en la vista general (0.20 = la aprendida, con foto de
+        #                                  referencia; más alto = más campo, ~42 x 24 cm a 0.30, solo saturación)
+        d('wide_min_saturation', 120)    # sin foto de referencia: cinta verde S ~99, cubos >= 147
+        d('search_size_m', [0.50, 0.50])   # área de búsqueda alrededor del ArUco (la recorta la imagen)
         d('contact_nm', 1.5)          # desvío de par en J1-J3 (N·m) que cuenta como contacto
         d('contact_s', 0.05)          # corto: un empujón fuerte dispara la protección de colisión (err 31)
         d('wait_s', 60.0)
@@ -93,6 +96,15 @@ class HandoverNode(Node):
         self.zone_c = np.array(z['centro_mm']) / 1000
         self.q_obs = np.array(z['observacion']['q_rad'])
         self.ref = cv2.imread(D + z['observacion']['imagen_ref'])
+        # vista general: la pose aprendida subida en z (misma orientación) para ver más mesa
+        dz = P('wide_view_m') - float(z['observacion']['altura_m'])
+        self.use_ref = abs(dz) < 1e-3
+        T_view = pp.lite6_fk(self.q_obs)
+        T_view[2, 3] += dz
+        q_view, ok = pp.lite6_ik_6dof(T_view, self.q_obs)
+        if not ok or not pp.within_limits(q_view):
+            raise RuntimeError(f'sin IK para la vista general a {P("wide_view_m"):.2f} m')
+        self.q_view = self.q_obs if self.use_ref else q_view
         self.X = calib_io.tf_dict_to_T(calib_io.load_result(D + 'lite6_zed_calib.yaml')['eef_to_optical'])
 
         cb = ReentrantCallbackGroup()
@@ -299,14 +311,16 @@ class HandoverNode(Node):
 
         # 1) detectar y agarrar
         self.log('mirando la zona de recogida')
-        self.move_joint(self.q_obs, top + 0.03)
+        self.move_joint(self.q_view, top + 0.03)
         time.sleep(1.0)
         bgr = self.grab_bgr()
         T_obs = pp.lite6_fk(self.q()) @ self.X
         # solo ubica las piezas (la vista de cerca las valida): una pila de colores algo corrida calza peor
-        found = det.detect_cubes_diff(bgr, self.ref, T_obs, K, Dd, self.zone_c, list(self.P('search_size_m')),
+        found = det.detect_cubes_diff(bgr, self.ref if self.use_ref else None, T_obs, K, Dd, self.zone_c,
+                                      list(self.P('search_size_m')),
                                       self.size, self.table_z, max_residual_px=2 * self.P('max_residual_px'),
-                                      min_sat=self.P('min_saturation'), fit_height=True)
+                                      min_sat=self.P('min_saturation' if self.use_ref else 'wide_min_saturation'),
+                                      fit_height=True)
         if not found:
             raise Abort('no veo ninguna pieza desde la pose de observación')
         # el ArUco es solo la referencia: la pieza puede estar desplazada; se toma la alcanzable más cercana
@@ -394,7 +408,7 @@ class HandoverNode(Node):
             except Abort as e:
                 self.log(f'{e}: vuelvo por la pose de vigilancia')
             self.move_joint(self.watch, top + 0.03)
-            self.move_joint(self.q_obs, top + 0.03)
+            self.move_joint(self.q_view, top + 0.03)
             self.log('entregado: de vuelta en la zona de recogida')
             return
         self.log(f'sin entrega en {self.P("wait_s"):.0f} s: devuelvo la pieza')
@@ -405,7 +419,7 @@ class HandoverNode(Node):
         self.vacuum(False)
         time.sleep(0.8)
         self.line_td([x, y, top + 0.001], [x, y, top + 0.05], yaw)
-        self.move_joint(self.q_obs, top + 0.03)
+        self.move_joint(self.q_view, top + 0.03)
         self.log('pieza devuelta a la zona de recogida')
 
 
