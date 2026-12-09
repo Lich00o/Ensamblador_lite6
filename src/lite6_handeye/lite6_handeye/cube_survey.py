@@ -20,17 +20,19 @@ import colorsys
 
 import numpy as np
 
-# Centros de tono (HSV OpenCV, 0-179) de los colores habituales de PLA.
+# Centros de tono (HSV OpenCV, 0-179). Verde y celeste medidos con los cubos PLA del lab (2026-12-09,
+# cámara de la muñeca): verde H~79, celeste H~103-106, rojo H~179. La cinta verde de la mesa: H~67, S~114.
 HUE_CENTERS = {
     'rojo': 0.0,
     'naranja': 12.0,
     'amarillo': 27.0,
-    'verde': 60.0,
-    'cian': 90.0,
-    'azul': 112.0,
-    'morado': 135.0,
-    'rosa': 160.0,
+    'verde': 76.0,
+    'celeste': 102.0,
+    'azul': 118.0,
+    'morado': 140.0,
+    'rosa': 162.0,
 }
+ALIASES = {'cian': 'celeste', 'calipso': 'celeste', 'red': 'rojo', 'green': 'verde', 'blue': 'azul'}
 
 
 def hue_dist(a: float, b: float) -> float:
@@ -66,6 +68,7 @@ def parse_piece_colors(text: str) -> dict[str, str]:
         if ':' not in item:
             raise ValueError(f'piece_colors: falta ":" en {item!r} (formato pieza:color)')
         name, color = (s.strip() for s in item.split(':', 1))
+        color = ALIASES.get(color.lower(), color.lower())
         if color not in HUE_CENTERS:
             raise ValueError(f'piece_colors: color {color!r} desconocido (usar {", ".join(HUE_CENTERS)})')
         out[name] = color
@@ -77,6 +80,16 @@ def want_color(step_name: str, step_rgb, piece_colors: dict[str, str]) -> str | 
     if step_name in piece_colors:
         return piece_colors[step_name]
     return rgb_to_color(step_rgb)
+
+
+def dedupe(found: list[dict], size: float) -> list[dict]:
+    """Une detecciones repetidas del mismo cubo (al segmentar por cada color, clases vecinas como rojo y
+    naranja ven el mismo cubo): se queda con la de menor residuo."""
+    out = []
+    for f in sorted(found, key=lambda d: d['residual_px']):
+        if all(np.hypot(f['x'] - o['x'], f['y'] - o['y']) >= size * 0.7 for o in out):
+            out.append(f)
+    return out
 
 
 def build_inventory(found: list[dict], hues: list[float | None], size: float, reach_m: float,

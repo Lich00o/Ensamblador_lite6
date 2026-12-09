@@ -245,14 +245,26 @@ class AssemblyExecutorNode(Node):
         time.sleep(0.8)
         bgr = self.grab_bgr()
         T = pp.lite6_fk(self.q()) @ self.X
-        found = det.detect_cubes_diff(
-            bgr, ref, T, K, Dd, center, list(search), self.size, self.table_z,
-            max_residual_px=residual, min_sat=min_sat, fit_height=True,
-        )
+        # Segmenta por cada color por separado: así un cubo que toca otra cosa saturada de otro tono
+        # (p. ej. el rojo junto a la cinta verde) no se funde en una sola mancha.
+        found = []
+        for hue_c in cs.HUE_CENTERS.values():
+            found += det.detect_cubes_diff(
+                bgr, ref, T, K, Dd, center, list(search), self.size, self.table_z,
+                max_residual_px=residual, min_sat=min_sat, fit_height=True, hue=hue_c,
+            )
+        found = cs.dedupe(found, self.size)
         hues = []
+        dbg = bgr.copy()
         for f in found:
             uv = det.project([[f['x'], f['y'], self.table_z + f['height']]], T, K, Dd)[0]
             hues.append(det.dominant_hue(bgr, uv, min_sat=int(self.P('wide_min_saturation')), r=6))
+            sil = det.cube_silhouette([f['x'], f['y'], f['yaw']], self.size, T, K, Dd, self.table_z, f['height'])
+            cv2.polylines(dbg, [sil.astype(np.int32)], True, (255, 255, 255), 2)
+            name, _ = cs.hue_to_color(hues[-1])
+            cv2.putText(dbg, f'{name} H={hues[-1] if hues[-1] is None else round(hues[-1])} r={f["residual_px"]:.1f}',
+                        (int(uv[0]) - 60, int(uv[1]) - 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+        cv2.imwrite('/tmp/assembly_look.jpg', dbg)   # última vista analizada (depuración)
         return found, hues
 
     def survey(self, K, Dd, steps, floor):

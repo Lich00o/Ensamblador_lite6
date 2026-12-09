@@ -14,7 +14,11 @@ def _f(x, y, res=2.0, h=S):
 def test_hue_to_color_and_red_wraparound():
     assert cs.hue_to_color(2.0)[0] == 'rojo'
     assert cs.hue_to_color(178.0)[0] == 'rojo'
-    assert cs.hue_to_color(114.0)[0] == 'azul'
+    assert cs.hue_to_color(116.0)[0] == 'azul'
+    # medidos en el lab: verde H~79, celeste H~103-106
+    assert cs.hue_to_color(79.0)[0] == 'verde'
+    assert cs.hue_to_color(105.0)[0] == 'celeste'
+    assert cs.hue_to_color(67.0)[0] == 'verde'      # cinta verde: mismo color, se descarta por forma/saturación
     assert cs.hue_to_color(None) == (None, float('inf'))
     assert cs.rgb_to_color((1.0, 0.0, 0.0)) == 'rojo'
     assert cs.rgb_to_color((0.0, 0.2, 1.0)) == 'azul'
@@ -24,6 +28,7 @@ def test_hue_to_color_and_red_wraparound():
 def test_parse_piece_colors():
     assert cs.parse_piece_colors('cubo_izq:rojo, cubo_der:azul') == {'cubo_izq': 'rojo', 'cubo_der': 'azul'}
     assert cs.parse_piece_colors('') == {}
+    assert cs.parse_piece_colors('cubo_sup:cian') == {'cubo_sup': 'celeste'}
     with pytest.raises(ValueError):
         cs.parse_piece_colors('cubo_izq=rojo')
     with pytest.raises(ValueError):
@@ -86,3 +91,10 @@ def test_acquire_flow_with_rejections():
     # sin color visible de cerca -> se descarta
     cs.mark_rejected(c3, None)
     assert cs.pick_candidate(inv, None, ZONE) is None
+
+
+def test_dedupe_keeps_best_residual():
+    found = [_f(0.25, 0.25, res=4.0), _f(0.252, 0.251, res=2.0), _f(0.30, 0.30, res=3.0)]
+    out = cs.dedupe(found, S)
+    assert len(out) == 2
+    assert min(o['residual_px'] for o in out if o['x'] < 0.27) == 2.0
