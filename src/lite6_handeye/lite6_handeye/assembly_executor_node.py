@@ -1,0 +1,322 @@
+"""Ejecutor ROS 2 de ensambles desde USD para el Lite 6 con ventosa.
+
+Flujo (servicio ~/assemble, std_srvs/Trigger):
+  1. Lee el archivo USD (`usd_path`), valida coherencia, factibilidad con ventosa y la cinemática
+     inversa continua (IK) de TODAS las colocaciones ANTES de mover el brazo.
+  2. Por cada pieza del plan (`assembly_exec.build_steps`):
+     - Mira la zona `recogida` (`zonas.yaml`) y detecta un cubo disponible (`piece_detector`).
+     - Mide su altura de cerca (`fit_height=True`, soporta pilas de cubos en recogida).
+     - Baja verticalmente, presiona `press_m`, enciende el vacío y levanta a altura segura.
+     - Traslada a la aproximación de la pieza en la zona de ensamble (`assembly_origin_xy`),
+       ajusta el giro (`place_yaw`), baja en recta, apaga el vacío y sube en vertical.
+  3. Al finalizar todas las piezas vuelve a `q_view`. Si `dry_run:=true`, solo valida y registra
+     los pasos sin mover el robot.
+
+    ros2 run lite6_handeye assembly_executor --ros-args \\
+        -p usd_path:=/home/ubuntu/.ros/lite6_handeye/ensambles/piramide_3_cubos_h1.5mm.usda \\
+        -p assembly_origin_xy:="[0.30, -0.10]"
+"""
+from __future__ import annotations
+
+import threading
+import time
+
+import cv2
+import numpy as np
+import rclpy
+import yaml
+from builtin_interfaces.msg import Duration
+from control_msgs.action import FollowJointTrajectory
+from rclpy.action import ActionClient
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from sensor_msgs.msg import CameraInfo, Image, JointState
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
+from trajectory_msgs.msg import JointTrajectoryPoint
+
+from lite6_handeye import assembly_exec as aex
+from lite6_handeye import calib_io
+from lite6_handeye import pick_place as pp
+from lite6_handeye import piece_detector as det
+from lite6_handeye.image_conv import image_to_numpy, to_bgr
+
+J = [f'joint{i}' for i in range(1, 7)]
+
+
+class Abort(Exception):
+    pass
+
+
+class AssemblyExecutorNode(Node):
+    def __init__(self):
+        super().__init__('assembly_executor')
+        d = self.declare_parameter
+        d('data_dir', '/home/ubuntu/.ros/lite6_handeye/')
+        d('usd_path', '')
+        d('assembly_origin_xy', [0.30, -0.10])
+        d('assembly_origin_yaw_deg', 0.0)
+        d('table_z', 0.0)
+        d('tcp_offset_m', 0.071)
+        d('piece_size_m', 0.030)
+        d('clearance_m', 0.06)
+        d('press_m', 0.002)
+        d('release_gap_m', 0.001)
+        d('reach_m', 0.42)
+        d('near_view_m', 0.18)
+        d('wide_view_m', 0.30)
+        d('min_saturation', 70)
+        d('wide_min_saturation', 120)
+        d('max_residual_px', 8.0)
+        d('search_size_m', [0.50, 0.50])
+        d('joint_vel', 0.3)
+        d('lin_speed', 0.02)
+        d('dry_run', False)
+
+        P = lambda n: self.get_parameter(n).value  # noqa: E731
+        self.P = P
+        self.tcp = float(P('tcp_offset_m'))
+        self.table_z = float(P('table_z'))
+        self.size = float(P('piece_size_m'))
+
+        D = P('data_dir')
+        z = yaml.safe_load(open(D + 'zonas.yaml'))['recogida']
+        self.zone_c = np.array(z['centro_mm'], dtype=float) / 1000.0
+        self.q_obs = np.array(z['observacion']['q_rad'], dtype=float)
+        self.ref = cv2.imread(D + z['observacion']['imagen_ref'])
+        dz = float(P('wide_view_m')) - float(z['observacion']['altura_m'])
+        self.use_ref = abs(dz) < 1e-3
+        T_view = pp.lite6_fk(self.q_obs)
+        T_view[2, 3] += dz
+        q_view, ok = pp.lite6_ik_6dof(T_view, self.q_obs)
+        if not ok or not pp.within_limits(q_view):
+            raise RuntimeError(f'sin IK para la vista general a {P("wide_view_m"):.2f} m')
+        self.q_view = self.q_obs if self.use_ref else q_view
+        self.X = calib_io.tf_dict_to_T(calib_io.load_result(D + 'lite6_zed_calib.yaml')['eef_to_optical'])
+
+        cb = ReentrantCallbackGroup()
+        self.lock = threading.Lock()
+        self.q_cur = None
+        self.img = None
+        self.info = None
+        self.create_subscription(JointState, '/ufactory/joint_states', self._on_js, 50, callback_group=cb)
+        self.create_subscription(Image, '/camera/color/image_raw', lambda m: setattr(self, 'img', m), 1,
+                                 callback_group=cb)
+        self.create_subscription(CameraInfo, '/camera/color/camera_info', lambda m: setattr(self, 'info', m), 1,
+                                 callback_group=cb)
+        self.ac = ActionClient(self, FollowJointTrajectory, '/lite6_traj_controller/follow_joint_trajectory',
+                               callback_group=cb)
+        from xarm_msgs.srv import VacuumGripperCtrl
+        self.VacReq = VacuumGripperCtrl.Request
+        self.vac = self.create_client(VacuumGripperCtrl, '/ufactory/set_vacuum_gripper', callback_group=cb)
+        self.pub_state = self.create_publisher(String, '~/state', 10)
+        self.busy = False
+        self.create_service(Trigger, '~/assemble', self._on_assemble, callback_group=cb)
+        self.log('listo: llamar ~/assemble')
+
+    def log(self, s: str):
+        self.get_logger().info(s)
+        self.pub_state.publish(String(data=s))
+
+    def _on_js(self, m: JointState):
+        pos = dict(zip(m.name, m.position))
+        if all(j in pos for j in J):
+            with self.lock:
+                self.q_cur = np.array([pos[j] for j in J], dtype=float)
+
+    def q(self) -> np.ndarray:
+        with self.lock:
+            if self.q_cur is None:
+                raise Abort('sin /ufactory/joint_states')
+            return self.q_cur.copy()
+
+    def wait(self, fut, timeout=15.0):
+        t = time.monotonic()
+        while not fut.done():
+            if time.monotonic() - t > timeout:
+                raise Abort('timeout esperando servicio/acción')
+            time.sleep(0.02)
+        return fut.result()
+
+    def vacuum(self, on: bool):
+        if not self.vac.wait_for_service(timeout_sec=3.0):
+            raise Abort('sin servicio /ufactory/set_vacuum_gripper')
+        r = self.wait(self.vac.call_async(self.VacReq(on=on, wait=True, timeout=3.0, sync=False)), timeout=8.0)
+        self.log(f'vacío {"ON" if on else "OFF"} (ret={r.ret})')
+        if r.ret != 0:
+            raise Abort(f'vacío falló (ret={r.ret})')
+
+    def run_traj(self, qs, times):
+        if not self.ac.wait_for_server(timeout_sec=5.0):
+            raise Abort('sin acción del controlador de trayectoria')
+        g = FollowJointTrajectory.Goal()
+        g.trajectory.joint_names = J
+        for q, t in zip(qs, times):
+            pt = JointTrajectoryPoint(positions=[float(x) for x in q])
+            pt.time_from_start = Duration(sec=int(t), nanosec=int((t % 1) * 1e9))
+            g.trajectory.points.append(pt)
+        gh = self.wait(self.ac.send_goal_async(g), timeout=10.0)
+        if not gh.accepted:
+            raise Abort('trayectoria rechazada por el controlador')
+        r = self.wait(gh.get_result_async(), timeout=times[-1] + 15.0)
+        time.sleep(0.3)
+        if r.result.error_code != 0:
+            raise Abort(f'movimiento falló: {r.result.error_string}')
+
+    def move_joint(self, q_dst: np.ndarray, floor: float):
+        q0 = self.q()
+        low = pp.min_tool_height(q0, q_dst, self.tcp, samples=60)
+        if low < floor:
+            raise Abort(f'el traslado bajaría la herramienta a {1000 * low:.0f} mm (mín. {1000 * floor:.0f})')
+        self.run_traj([q_dst], [max(2.0, float(np.max(np.abs(q_dst - q0))) / float(self.P('joint_vel')))])
+
+    def line_td(self, a, b, yaw: float):
+        qs = pp.line(a, b, yaw, self.q(), self.tcp)
+        dt = float(np.linalg.norm(np.subtract(b, a))) / float(self.P('lin_speed')) / len(qs)
+        self.run_traj(qs, [dt * (i + 1) for i in range(len(qs))])
+
+    def grab_bgr(self):
+        self.img = None
+        t = time.monotonic()
+        while self.img is None:
+            if time.monotonic() - t > 5.0:
+                raise Abort('sin imagen de la cámara')
+            time.sleep(0.02)
+        raw, enc = image_to_numpy(self.img)
+        return to_bgr(raw, enc)
+
+    def measure_height(self, x: float, y: float, K, Dd):
+        T_eef = pp.lite6_fk(self.q()).copy()
+        T_eef[:3, 3] += np.array([x, y, self.table_z + float(self.P('near_view_m'))]) - (T_eef @ self.X)[:3, 3]
+        q_t, ok = pp.lite6_ik_6dof(T_eef, self.q())
+        if not ok or not pp.within_limits(q_t):
+            raise Abort('sin IK para mirar la pieza de cerca')
+        self.move_joint(q_t, self.table_z + 0.10)
+        time.sleep(0.8)
+        bgr = self.grab_bgr()
+        T = pp.lite6_fk(self.q()) @ self.X
+        c_uv = det.project([[x, y, self.table_z + self.size]], T, K, Dd)[0]
+        hue = det.dominant_hue(bgr, c_uv)
+        found = det.detect_cubes_diff(
+            bgr, None, T, K, Dd, [x, y], [0.10, 0.10], self.size, self.table_z,
+            max_residual_px=float(self.P('max_residual_px')), min_sat=120, fit_height=True, hue=hue,
+        )
+        if not found:
+            raise Abort('de cerca no veo la pieza en recogida')
+        f = min(found, key=lambda d: np.hypot(d['x'] - x, d['y'] - y))
+        k = max(1, int(round(f['height'] / self.size)))
+        self.log(f'recogida: alto {1000 * f["height"]:.1f} mm -> {k} cubo(s); agarro a {1000 * k * self.size:.0f} mm')
+        return f['x'], f['y'], f['yaw'], self.table_z + k * self.size
+
+    def _on_assemble(self, req, res):
+        if self.busy:
+            res.success, res.message = False, 'ya hay un ensamble en curso'
+            return res
+        self.busy = True
+        threading.Thread(target=self._run_assembly, daemon=True).start()
+        res.success, res.message = True, 'ensamble iniciado (ver ~/state)'
+        return res
+
+    def _run_assembly(self):
+        try:
+            self._sequence()
+        except (Abort, pp.PlanError) as e:
+            self.log(f'ABORTADO: {e}')
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().error(f'error inesperado: {e!r}')
+        finally:
+            self.busy = False
+
+    def _sequence(self):
+        usd_path = str(self.P('usd_path')).strip()
+        if not usd_path:
+            raise Abort('parámetro usd_path vacío')
+        origin_xy = tuple(float(v) for v in self.P('assembly_origin_xy'))
+        origin_yaw = np.radians(float(self.P('assembly_origin_yaw_deg')))
+        steps, warns = aex.build_steps(
+            usd_path,
+            origin_xy=origin_xy,
+            table_z=self.table_z,
+            origin_yaw=origin_yaw,
+            clearance_m=float(self.P('clearance_m')),
+            release_gap_m=float(self.P('release_gap_m')),
+            reach_m=float(self.P('reach_m')),
+        )
+        checked = aex.verify_kinematics(steps, tcp_offset=self.tcp, seed_q=self.q_view)
+        self.log(aex.format_plan(steps, warns, checked))
+        if self.P('dry_run'):
+            self.log('dry_run activo: plan e IK verificados sin mover el robot')
+            return
+
+        if self.info is None:
+            raise Abort('sin camera_info')
+        K, Dd = np.array(self.info.k).reshape(3, 3), np.array(self.info.d)
+        reach = float(self.P('reach_m'))
+        press = float(self.P('press_m'))
+        clear = float(self.P('clearance_m'))
+        max_placed_z = self.table_z
+
+        for idx, st in enumerate(steps, 1):
+            self.log(f'[{idx}/{len(steps)}] buscando pieza para {st.name}')
+            self.move_joint(self.q_view, max(max_placed_z, self.table_z + self.size) + 0.03)
+            time.sleep(0.8)
+            bgr = self.grab_bgr()
+            T_obs = pp.lite6_fk(self.q()) @ self.X
+            found = det.detect_cubes_diff(
+                bgr, self.ref if self.use_ref else None, T_obs, K, Dd, self.zone_c,
+                list(self.P('search_size_m')), self.size, self.table_z,
+                max_residual_px=float(self.P('max_residual_px')) * 2.0,
+                min_sat=int(self.P('min_saturation') if self.use_ref else self.P('wide_min_saturation')),
+                fit_height=True,
+            )
+            reachable = [f for f in found if np.hypot(f['x'], f['y']) <= reach]
+            if not reachable:
+                raise Abort(f'no hay piezas disponibles al alcance en recogida para {st.name}')
+            pick = min(reachable, key=lambda f: np.hypot(f['x'] - self.zone_c[0], f['y'] - self.zone_c[1]))
+            px, py, p_yaw, p_top = self.measure_height(pick['x'], pick['y'], K, Dd)
+
+            # Pick
+            pick_tool_yaw = float(np.arctan2(py, px))
+            p_app = np.array([px, py, p_top + clear])
+            p_grasp = np.array([px, py, p_top - press])
+            p_lift = np.array([px, py, max(p_top, max_placed_z) + clear + 0.02])
+            self.move_joint(pp.solve(p_app, pick_tool_yaw, self.q(), self.tcp), p_top + 0.02)
+            self.line_td(p_app, p_grasp, pick_tool_yaw)
+            self.vacuum(True)
+            time.sleep(0.4)
+            self.line_td(p_grasp, p_lift, pick_tool_yaw)
+
+            # Place
+            ref_place_yaw = float(np.arctan2(st.target_xy[1], st.target_xy[0]))
+            place_tool_yaw = pp.place_yaw(p_yaw, pick_tool_yaw, st.piece_yaw, ref_place_yaw)
+            q_place_app = pp.solve(st.approach_xyz, place_tool_yaw, self.q(), self.tcp)
+            self.log(
+                f'[{idx}/{len(steps)}] colocando {st.name} en '
+                f'({1000 * st.target_xy[0]:.1f}, {1000 * st.target_xy[1]:.1f}, {1000 * st.target_top_z:.1f}) mm'
+            )
+            self.move_joint(q_place_app, max(max_placed_z, st.target_top_z) + 0.03)
+            self.line_td(st.approach_xyz, st.place_xyz, place_tool_yaw)
+            self.vacuum(False)
+            time.sleep(0.3)
+            self.line_td(st.place_xyz, st.retreat_xyz, place_tool_yaw)
+            max_placed_z = max(max_placed_z, st.target_top_z)
+
+        self.move_joint(self.q_view, max_placed_z + 0.03)
+        self.log(f'ensamble completado ({len(steps)}/{len(steps)} piezas)')
+
+
+def main():
+    rclpy.init()
+    node = AssemblyExecutorNode()
+    ex = MultiThreadedExecutor(num_threads=4)
+    ex.add_node(node)
+    try:
+        ex.spin()
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,543 @@
+"""Servidor web + interfaz 3D interactiva para simular ensambles USD en el Lite 6.
+
+Permite simular el ensamble antes de pasarlo al robot real y ver en vivo qué objeto se está
+trabajando, su fase (recogida, traslado, colocación, retiro), el estado de la ventosa y los
+ángulos articulares J1..J6 del Lite 6.
+
+    PYTHONPATH=src/lite6_handeye python3 -m lite6_handeye.assembly_sim_web --port 8085
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+
+def _ensure_pxr():
+    try:
+        from pxr import Usd  # noqa: F401
+    except ImportError as e:
+        jemalloc = '/usr/lib/libjemalloc.so.2'
+        if 'static TLS' in str(e) and os.path.exists(jemalloc) and jemalloc not in os.environ.get('LD_PRELOAD', ''):
+            env = os.environ.copy()
+            env['LD_PRELOAD'] = (jemalloc + ':' + env.get('LD_PRELOAD', '')).rstrip(':')
+            os.execvpe(sys.executable, [sys.executable] + sys.argv, env)
+        raise
+
+
+def discover_usds(repo_root: str) -> list[dict]:
+    patterns = [
+        os.path.join(repo_root, 'cad', '**', '*.usd*'),
+        os.path.join(repo_root, 'docker', 'data', 'ensambles', '*.usd*'),
+    ]
+    found = []
+    seen = set()
+    for pat in patterns:
+        for p in sorted(glob.glob(pat, recursive=True)):
+            if not os.path.isfile(p) or p in seen:
+                continue
+            if os.path.splitext(p)[1].lower() not in ('.usda', '.usd', '.usdc'):
+                continue
+            seen.add(p)
+            rel = os.path.relpath(p, repo_root)
+            found.append({'label': rel, 'path': os.path.abspath(p)})
+    return found
+
+
+HTML = r"""<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Simulador de Ensamble — Lite 6</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --card: #1f2630; --border: #2d3748;
+    --text: #e6edf3; --muted: #8b949e; --accent: #38bdf8; --ok: #22c55e;
+    --warn: #f59e0b; --danger: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+         background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px;
+           background: var(--panel); border-bottom: 1px solid var(--border); }
+  header h1 { font-size: 15px; margin: 0 8px 0 0; font-weight: 600; color: var(--accent); letter-spacing: .2px; }
+  label { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 5px; }
+  select, input[type=number] { background: var(--card); color: var(--text); border: 1px solid var(--border);
+                               border-radius: 6px; padding: 5px 8px; font-size: 12px; }
+  input[type=number] { width: 68px; }
+  button { background: var(--card); color: var(--text); border: 1px solid var(--border);
+           border-radius: 6px; padding: 6px 11px; font-size: 12px; font-weight: 500; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  button.primary:hover { background: #0369a1; }
+  main { flex: 1; display: grid; grid-template-columns: 1fr 370px; min-height: 0; }
+  .viewport { position: relative; display: flex; flex-direction: column; background: radial-gradient(circle at 50% 35%, #162032 0%, #0b0f17 80%); }
+  canvas { flex: 1; width: 100%; height: 100%; display: block; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  .hud-top { position: absolute; top: 12px; left: 12px; display: flex; gap: 8px; align-items: center; pointer-events: none; }
+  .pill { background: rgba(22,27,34,0.88); border: 1px solid var(--border); border-radius: 999px;
+          padding: 5px 11px; font-size: 12px; backdrop-filter: blur(6px); display: flex; align-items: center; gap: 7px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .dot.on { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .cam-btns { position: absolute; top: 12px; right: 12px; display: flex; gap: 6px; }
+  .cam-btns button { padding: 4px 8px; font-size: 11px; background: rgba(22,27,34,0.85); }
+  .timeline { display: flex; align-items: center; gap: 10px; padding: 8px 14px;
+              background: var(--panel); border-top: 1px solid var(--border); }
+  .timeline input[type=range] { flex: 1; accent-color: var(--accent); }
+  .sidebar { background: var(--panel); border-left: 1px solid var(--border);
+             padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+  .card h2 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .7px; color: var(--muted); }
+  .active-box { border: 1.5px solid var(--accent); background: linear-gradient(145deg, rgba(56,189,248,0.12), rgba(31,38,48,0.95)); }
+  .obj-header { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .swatch { width: 22px; height: 22px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.25); flex-shrink: 0; }
+  .obj-name { font-size: 18px; font-weight: 700; }
+  .phase { font-size: 13px; color: var(--accent); margin-bottom: 8px; font-weight: 500; }
+  .kv { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 12px; }
+  .kv div { background: rgba(13,17,23,0.55); padding: 6px 8px; border-radius: 6px; }
+  .kv span { display: block; color: var(--muted); font-size: 10px; text-transform: uppercase; }
+  .kv strong { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; }
+  .part-list { display: flex; flex-direction: column; gap: 6px; }
+  .part-item { display: flex; align-items: center; gap: 9px; padding: 7px 9px; border-radius: 8px;
+               background: rgba(13,17,23,0.5); border: 1px solid transparent; font-size: 13px; }
+  .part-item.en_curso { border-color: var(--accent); background: rgba(56,189,248,0.12); }
+  .part-item.colocado { opacity: .82; }
+  .badge { margin-left: auto; font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600; }
+  .b-pendiente { background: #262f3d; color: var(--muted); }
+  .b-en_curso { background: rgba(56,189,248,0.2); color: var(--accent); }
+  .b-colocado { background: rgba(34,197,94,0.2); color: var(--ok); }
+  .joints { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; font-family: ui-monospace, monospace; font-size: 12px; }
+  .joints div { background: rgba(13,17,23,0.55); padding: 5px 7px; border-radius: 6px; text-align: center; }
+  .joints span { color: var(--muted); font-size: 10px; display: block; }
+  .warn { font-size: 12px; color: var(--warn); background: rgba(245,158,11,0.1);
+          border: 1px solid rgba(245,158,11,0.3); padding: 7px 9px; border-radius: 6px; margin-top: 6px; }
+  .err { font-size: 12px; color: #fecaca; background: rgba(239,68,68,0.18);
+         border: 1px solid var(--danger); padding: 8px 10px; border-radius: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Simulador Lite 6 · Ensamble USD</h1>
+  <label>Ensamble
+    <select id="usdSel"></select>
+  </label>
+  <label>Origen X (m) <input id="ox" type="number" step="0.01" value="0.30" /></label>
+  <label>Y (m) <input id="oy" type="number" step="0.01" value="-0.10" /></label>
+  <label>Yaw (°) <input id="oyaw" type="number" step="5" value="0" /></label>
+  <button id="btnLoad" class="primary">Cargar</button>
+  <label>Velocidad
+    <select id="speedSel">
+      <option value="0.5">0.5x</option>
+      <option value="1" selected>1x</option>
+      <option value="2">2x</option>
+      <option value="4">4x</option>
+    </select>
+  </label>
+</header>
+<main>
+  <section class="viewport">
+    <canvas id="cv"></canvas>
+    <div class="hud-top">
+      <div class="pill"><span id="vacDot" class="dot"></span><span id="vacTxt">Vacío OFF</span></div>
+      <div class="pill" id="progPill">0 / 0 piezas</div>
+      <div class="pill" id="hudObj">En espera</div>
+    </div>
+    <div class="cam-btns">
+      <button onclick="setCam(0.75, 0.55)">Iso</button>
+      <button onclick="setCam(0.0, 1.48)">Planta</button>
+      <button onclick="setCam(0.0, 0.20)">Frente</button>
+    </div>
+    <div class="timeline">
+      <button id="btnPlay" class="primary">▶ Iniciar</button>
+      <button id="btnStep">Paso +1</button>
+      <button id="btnReset">↺ Reiniciar</button>
+      <input id="scrub" type="range" min="0" max="0" value="0" />
+      <span id="frameTxt" style="font-size:12px;color:var(--muted);min-width:68px;text-align:right">0 / 0</span>
+    </div>
+  </section>
+  <aside class="sidebar">
+    <div id="errBox" class="err" style="display:none"></div>
+    <div class="card active-box">
+      <h2>Objeto en trabajo</h2>
+      <div class="obj-header">
+        <div id="objSwatch" class="swatch" style="background:#475569"></div>
+        <div id="objName" class="obj-name">Ninguno</div>
+      </div>
+      <div id="objPhase" class="phase">Cargando simulación...</div>
+      <div class="kv">
+        <div><span>Destino (mm)</span><strong id="objDest">—</strong></div>
+        <div><span>Tamaño (mm)</span><strong id="objSize">—</strong></div>
+        <div><span>Punta TCP (mm)</span><strong id="tcpPos">—</strong></div>
+        <div><span>Ventosa</span><strong id="objVac">OFF</strong></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Piezas del ensamble</h2>
+      <div id="partList" class="part-list"></div>
+      <div id="warnBox"></div>
+    </div>
+    <div class="card">
+      <h2>Articulaciones Lite 6 (°)</h2>
+      <div id="jointsGrid" class="joints"></div>
+    </div>
+  </aside>
+</main>
+<script>
+let sim = null, fIdx = 0, playing = false, lastTs = 0, acc = 0;
+let camYaw = 0.72, camPitch = 0.55, camDist = 0.92;
+const camTarget = [0.22, 0.05, 0.08];
+let dragging = false, lx = 0, ly = 0;
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+
+function setCam(y, p) { camYaw = y; camPitch = p; draw(); }
+
+function resize() {
+  const r = cv.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = Math.max(1, Math.floor(r.width * dpr));
+  cv.height = Math.max(1, Math.floor(r.height * dpr));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  draw();
+}
+window.addEventListener('resize', resize);
+cv.addEventListener('mousedown', e => { dragging = true; lx = e.clientX; ly = e.clientY; });
+window.addEventListener('mouseup', () => dragging = false);
+window.addEventListener('mousemove', e => {
+  if (!dragging) return;
+  camYaw -= (e.clientX - lx) * 0.008;
+  camPitch = Math.max(0.08, Math.min(1.52, camPitch + (e.clientY - ly) * 0.008));
+  lx = e.clientX; ly = e.clientY;
+  draw();
+});
+cv.addEventListener('wheel', e => {
+  e.preventDefault();
+  camDist = Math.max(0.35, Math.min(2.2, camDist * (e.deltaY > 0 ? 1.08 : 0.92)));
+  draw();
+}, { passive: false });
+
+function project(p) {
+  const r = cv.getBoundingClientRect();
+  const cx = r.width / 2, cy = r.height / 2;
+  const f = Math.min(r.width, r.height) * 1.15;
+  const dx = p[0] - camTarget[0], dy = p[1] - camTarget[1], dz = p[2] - camTarget[2];
+  const cyw = Math.cos(camYaw), syw = Math.sin(camYaw);
+  const cp = Math.cos(camPitch), sp = Math.sin(camPitch);
+  // cámara mirando hacia camTarget desde distancia camDist
+  const x1 = -syw * dx + cyw * dy;
+  const y1 = -cyw * sp * dx - syw * sp * dy + cp * dz;
+  const z1 = camDist - (cyw * cp * dx + syw * cp * dy + sp * dz);
+  const z = Math.max(0.05, z1);
+  return { x: cx + (x1 / z) * f, y: cy - (y1 / z) * f, z };
+}
+
+function rgbStr(c, a = 1) {
+  return `rgba(${Math.round(c[0]*255)},${Math.round(c[1]*255)},${Math.round(c[2]*255)},${a})`;
+}
+
+function drawLine3D(a, b, stroke, width = 1.5, dash = []) {
+  const pa = project(a), pb = project(b);
+  ctx.save(); ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.setLineDash(dash);
+  ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y); ctx.stroke(); ctx.restore();
+}
+
+function drawCircleZ(cx, cy, z, rad, stroke, width = 1.2, dash = []) {
+  ctx.save(); ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.setLineDash(dash);
+  ctx.beginPath();
+  for (let i = 0; i <= 64; i++) {
+    const a = (i / 64) * Math.PI * 2;
+    const p = project([cx + rad * Math.cos(a), cy + rad * Math.sin(a), z]);
+    if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+  }
+  ctx.stroke(); ctx.restore();
+}
+
+function boxFaces(center, size, color, alpha, outline) {
+  const hx = size[0]/2, hy = size[1]/2, hz = size[2]/2;
+  const [cx, cy, cz] = center;
+  const V = [
+    [cx-hx, cy-hy, cz-hz], [cx+hx, cy-hy, cz-hz], [cx+hx, cy+hy, cz-hz], [cx-hx, cy+hy, cz-hz],
+    [cx-hx, cy-hy, cz+hz], [cx+hx, cy-hy, cz+hz], [cx+hx, cy+hy, cz+hz], [cx-hx, cy+hy, cz+hz],
+  ];
+  const F = [
+    { idx:[4,5,6,7], shade:1.15 }, { idx:[0,3,2,1], shade:0.55 },
+    { idx:[0,1,5,4], shade:0.85 }, { idx:[2,3,7,6], shade:0.80 },
+    { idx:[1,2,6,5], shade:0.95 }, { idx:[3,0,4,7], shade:0.70 },
+  ];
+  return F.map(f => {
+    const pts = f.idx.map(i => project(V[i]));
+    const depth = pts.reduce((s, p) => s + p.z, 0) / 4;
+    const col = color.map(v => Math.min(1, v * f.shade));
+    return { pts, depth, fill: rgbStr(col, alpha), stroke: outline };
+  });
+}
+
+function draw() {
+  const r = cv.getBoundingClientRect();
+  ctx.clearRect(0, 0, r.width, r.height);
+  if (!sim) return;
+  const fr = sim.frames[fIdx];
+  const tz = sim.table_z || 0;
+
+  // Cuadrícula de la mesa
+  for (let x = -0.1; x <= 0.501; x += 0.05)
+    drawLine3D([x, -0.35, tz], [x, 0.35, tz], 'rgba(148,163,184,0.12)', 1);
+  for (let y = -0.35; y <= 0.351; y += 0.05)
+    drawLine3D([-0.1, y, tz], [0.5, y, tz], 'rgba(148,163,184,0.12)', 1);
+
+  // Alcance útil 420 mm + zonas
+  drawCircleZ(0, 0, tz, sim.reach_m, 'rgba(56,189,248,0.28)', 1.2, [6, 5]);
+  drawCircleZ(sim.pickup_xy[0], sim.pickup_xy[1], tz, 0.075, 'rgba(245,158,11,0.65)', 1.5);
+  drawCircleZ(sim.origin_xy[0], sim.origin_xy[1], tz, 0.065, 'rgba(56,189,248,0.75)', 1.5);
+
+  const lblPick = project([sim.pickup_xy[0], sim.pickup_xy[1] + 0.09, tz]);
+  const lblAsm = project([sim.origin_xy[0], sim.origin_xy[1] - 0.085, tz]);
+  ctx.font = '11px system-ui'; ctx.textAlign = 'center';
+  ctx.fillStyle = '#fbbf24'; ctx.fillText('ZONA RECOGIDA', lblPick.x, lblPick.y);
+  ctx.fillStyle = '#38bdf8'; ctx.fillText('ZONA ENSAMBLE', lblAsm.x, lblAsm.y);
+
+  // Ejes en la base del robot
+  drawLine3D([0,0,tz], [0.09,0,tz], '#ef4444', 2);
+  drawLine3D([0,0,tz], [0,0.09,tz], '#22c55e', 2);
+  drawLine3D([0,0,tz], [0,0,tz+0.09], '#3b82f6', 2);
+
+  // Caras 3D de fantasmas (destinos) + piezas reales ordenadas por profundidad
+  let polys = [];
+  sim.parts.forEach((pm, i) => {
+    const ps = fr.parts[i];
+    if (ps.status !== 'colocado') {
+      polys = polys.concat(boxFaces(pm.target_center, pm.size, pm.color, 0.14, 'rgba(56,189,248,0.45)'));
+    }
+    const isActive = fr.active_idx === i;
+    const outline = isActive ? '#ffffff' : 'rgba(15,23,42,0.85)';
+    polys = polys.concat(boxFaces(ps.center, pm.size, pm.color, isActive ? 0.98 : 0.90, outline));
+  });
+  polys.sort((a, b) => b.depth - a.depth);
+  for (const poly of polys) {
+    ctx.beginPath();
+    poly.pts.forEach((p, idx) => idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+    ctx.closePath();
+    ctx.fillStyle = poly.fill; ctx.fill();
+    ctx.strokeStyle = poly.stroke; ctx.lineWidth = poly.stroke === '#ffffff' ? 2 : 1; ctx.stroke();
+  }
+
+  // Línea guía y etiqueta flotante del objeto en trabajo
+  if (fr.active_idx !== null && fr.active_idx !== undefined) {
+    const i = fr.active_idx;
+    const pm = sim.parts[i], ps = fr.parts[i];
+    drawLine3D(ps.center, pm.target_center, 'rgba(56,189,248,0.85)', 1.8, [5, 4]);
+    const tag = project([ps.center[0], ps.center[1], ps.center[2] + pm.size[2] * 0.95]);
+    ctx.save();
+    ctx.font = 'bold 12px system-ui';
+    const txt = `▶ ${pm.name}`;
+    const tw = ctx.measureText(txt).width + 14;
+    ctx.fillStyle = 'rgba(2,132,199,0.92)';
+    ctx.strokeStyle = '#e0f2fe'; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.roundRect(tag.x - tw/2, tag.y - 20, tw, 22, 6); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText(txt, tag.x, tag.y - 5);
+    ctx.restore();
+  }
+
+  // Brazo Lite 6 (eslabones + articulaciones + ventosa)
+  const L = fr.links;
+  for (let i = 0; i < L.length - 1; i++) {
+    const isTool = i === L.length - 2;
+    drawLine3D(L[i], L[i+1], isTool ? (fr.vacuum ? '#22c55e' : '#94a3b8') : '#e2e8f0', isTool ? 4.5 : (7 - i * 0.6));
+  }
+  L.forEach((pt, i) => {
+    const p = project(pt);
+    ctx.beginPath();
+    const isTcp = i === L.length - 1;
+    ctx.arc(p.x, p.y, isTcp ? 6 : 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = isTcp ? (fr.vacuum ? '#22c55e' : '#f43f5e') : '#38bdf8';
+    ctx.fill();
+    ctx.strokeStyle = '#0d1117'; ctx.lineWidth = 1.5; ctx.stroke();
+  });
+}
+
+function updateUI() {
+  if (!sim) return;
+  const fr = sim.frames[fIdx];
+  const n = sim.frames.length - 1;
+  document.getElementById('scrub').value = fIdx;
+  document.getElementById('frameTxt').textContent = `${fIdx} / ${n}`;
+
+  const placed = fr.parts.filter(p => p.status === 'colocado').length;
+  document.getElementById('progPill').textContent = `${placed} / ${sim.parts.length} piezas`;
+  document.getElementById('vacDot').className = 'dot' + (fr.vacuum ? ' on' : '');
+  document.getElementById('vacTxt').textContent = fr.vacuum ? 'Vacío ON' : 'Vacío OFF';
+  document.getElementById('objVac').textContent = fr.vacuum ? 'ON (sujetando)' : 'OFF';
+  document.getElementById('objVac').style.color = fr.vacuum ? '#22c55e' : '#8b949e';
+  document.getElementById('tcpPos').textContent = fr.tcp.map(v => (v * 1000).toFixed(1)).join(', ');
+  document.getElementById('objPhase').textContent = fr.phase;
+
+  if (fr.active_idx !== null && fr.active_idx !== undefined) {
+    const pm = sim.parts[fr.active_idx];
+    document.getElementById('objName').textContent = pm.name;
+    document.getElementById('hudObj').textContent = `Trabajando: ${pm.name}`;
+    document.getElementById('objSwatch').style.background = rgbStr(pm.color);
+    document.getElementById('objDest').textContent = pm.target_center.map(v => (v * 1000).toFixed(1)).join(', ');
+    document.getElementById('objSize').textContent = pm.size.map(v => (v * 1000).toFixed(0)).join('×');
+  } else {
+    document.getElementById('objName').textContent = placed === sim.parts.length ? 'Completado' : 'En espera';
+    document.getElementById('hudObj').textContent = fr.phase;
+    document.getElementById('objSwatch').style.background = placed === sim.parts.length ? '#22c55e' : '#475569';
+    document.getElementById('objDest').textContent = '—';
+    document.getElementById('objSize').textContent = '—';
+  }
+
+  const list = document.getElementById('partList');
+  const labelMap = { pendiente: 'Pendiente', en_curso: 'En trabajo', colocado: 'Colocado' };
+  list.innerHTML = sim.parts.map((pm, i) => {
+    const st = fr.parts[i].status;
+    return `<div class="part-item ${st}">
+      <div class="swatch" style="width:14px;height:14px;background:${rgbStr(pm.color)}"></div>
+      <strong>${i+1}. ${pm.name}</strong>
+      <span class="badge b-${st}">${labelMap[st]}</span>
+    </div>`;
+  }).join('');
+
+  document.getElementById('jointsGrid').innerHTML = fr.q_deg.map((d, i) =>
+    `<div><span>J${i+1}</span>${d.toFixed(1)}°</div>`
+  ).join('');
+  draw();
+}
+
+async function loadSim() {
+  playing = false; document.getElementById('btnPlay').textContent = '▶ Iniciar';
+  const errBox = document.getElementById('errBox'); errBox.style.display = 'none';
+  const usd = document.getElementById('usdSel').value;
+  const ox = document.getElementById('ox').value, oy = document.getElementById('oy').value;
+  const oyaw = document.getElementById('oyaw').value;
+  const r = await fetch(`/api/simulate?usd=${encodeURIComponent(usd)}&ox=${ox}&oy=${oy}&oyaw=${oyaw}`);
+  const data = await r.json();
+  if (!r.ok) { errBox.textContent = data.error || 'Error cargando simulación'; errBox.style.display = 'block'; return; }
+  sim = data; fIdx = 0;
+  const scrub = document.getElementById('scrub');
+  scrub.max = sim.frames.length - 1; scrub.value = 0;
+  document.getElementById('warnBox').innerHTML = (sim.warns || []).map(w => `<div class="warn">⚠ ${w}</div>`).join('');
+  updateUI();
+}
+
+function tick(ts) {
+  if (playing && sim) {
+    const dt = lastTs ? (ts - lastTs) / 1000 : 0;
+    const spd = parseFloat(document.getElementById('speedSel').value) || 1;
+    acc += dt * 24 * spd;
+    while (acc >= 1) {
+      acc -= 1;
+      if (fIdx < sim.frames.length - 1) fIdx++;
+      else { playing = false; document.getElementById('btnPlay').textContent = '▶ Iniciar'; break; }
+    }
+    updateUI();
+  }
+  lastTs = ts;
+  requestAnimationFrame(tick);
+}
+
+document.getElementById('btnPlay').onclick = () => {
+  if (!sim) return;
+  if (fIdx >= sim.frames.length - 1) fIdx = 0;
+  playing = !playing;
+  document.getElementById('btnPlay').textContent = playing ? '⏸ Pausar' : '▶ Iniciar';
+};
+document.getElementById('btnStep').onclick = () => {
+  if (!sim) return;
+  playing = false; document.getElementById('btnPlay').textContent = '▶ Iniciar';
+  if (fIdx < sim.frames.length - 1) { fIdx++; updateUI(); }
+};
+document.getElementById('btnReset').onclick = () => {
+  if (!sim) return;
+  playing = false; document.getElementById('btnPlay').textContent = '▶ Iniciar';
+  fIdx = 0; updateUI();
+};
+document.getElementById('scrub').oninput = e => {
+  playing = false; document.getElementById('btnPlay').textContent = '▶ Iniciar';
+  fIdx = parseInt(e.target.value, 10) || 0; updateUI();
+};
+document.getElementById('btnLoad').onclick = loadSim;
+document.getElementById('usdSel').onchange = loadSim;
+
+(async () => {
+  resize();
+  const r = await fetch('/api/list');
+  const items = await r.json();
+  const sel = document.getElementById('usdSel');
+  sel.innerHTML = items.map(it => `<option value="${it.path}">${it.label}</option>`).join('');
+  const pref = items.find(it => it.label.includes('h1.5mm'));
+  if (pref) sel.value = pref.path;
+  if (items.length) await loadSim();
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
+"""
+
+
+def make_handler(repo_root: str, default_usd: str | None = None):
+    from lite6_handeye import assembly_sim
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def _send(self, code: int, body: bytes, ctype: str):
+            self.send_response(code)
+            self.send_header('Content-Type', ctype)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            u = urlparse(self.path)
+            if u.path == '/':
+                return self._send(200, HTML.encode('utf-8'), 'text/html; charset=utf-8')
+            if u.path == '/api/list':
+                items = discover_usds(repo_root)
+                if default_usd and not any(it['path'] == os.path.abspath(default_usd) for it in items):
+                    items.insert(0, {'label': os.path.basename(default_usd), 'path': os.path.abspath(default_usd)})
+                return self._send(200, json.dumps(items).encode('utf-8'), 'application/json')
+            if u.path == '/api/simulate':
+                q = parse_qs(u.query)
+                usd = (q.get('usd') or [default_usd or ''])[0]
+                try:
+                    ox = float((q.get('ox') or ['0.30'])[0])
+                    oy = float((q.get('oy') or ['-0.10'])[0])
+                    oyaw = float((q.get('oyaw') or ['0.0'])[0])
+                    res = assembly_sim.simulate_assembly(usd, origin_xy=(ox, oy), origin_yaw_deg=oyaw)
+                    return self._send(200, json.dumps(res).encode('utf-8'), 'application/json')
+                except Exception as e:  # noqa: BLE001
+                    return self._send(400, json.dumps({'error': str(e)}).encode('utf-8'), 'application/json')
+            return self._send(404, b'not found', 'text/plain')
+
+    return Handler
+
+
+def main():
+    _ensure_pxr()
+    ap = argparse.ArgumentParser(description='Interfaz web 3D de simulación de ensambles USD en el Lite 6.')
+    ap.add_argument('--usd', default=None, help='Archivo .usda inicial (opcional)')
+    ap.add_argument('--host', default='127.0.0.1', help='Host HTTP (defecto 127.0.0.1)')
+    ap.add_argument('--port', type=int, default=8085, help='Puerto HTTP (defecto 8085)')
+    args = ap.parse_args()
+
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
+    srv = ThreadingHTTPServer((args.host, args.port), make_handler(repo_root, args.usd))
+    print(f'Simulador 3D de ensamble listo en: http://{args.host}:{args.port}')
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+
+
+if __name__ == '__main__':
+    main()

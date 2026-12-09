@@ -135,3 +135,65 @@ def test_cad_to_usd_from_fcstd_assembly(tmp_path):
     assert kinds == ['fixed', 'fixed', 'revolute']
     rev = next(j for j in asm.joints if j.kind == 'revolute')
     assert rev.axis == 'Z' and rev.limits == (-90.0, 90.0)
+
+
+def test_assembly_exec_steps_and_ik():
+    """Traduce la pirámide 3 cubos (h=1.5 mm) a poses en link_base y verifica IK continua del Lite 6."""
+    import numpy as np
+    from lite6_handeye import assembly_exec as aex
+    from lite6_handeye import pick_place as pp
+
+    usd = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        '..', '..', '..', 'cad', 'piramide_3_cubos', 'piramide_3_cubos_h1.5mm.usda',
+    )
+    steps, warns = aex.build_steps(usd, origin_xy=(0.30, -0.10), table_z=0.0, origin_yaw=0.0)
+    assert [s.name for s in steps] == ['cubo_izq', 'cubo_der', 'cubo_sup']
+    assert any('puente' in w for w in warns)
+    # Separación entre centros de cubo_izq y cubo_der = 30 + 1.5 = 31.5 mm
+    dist_base = float(np.linalg.norm(steps[1].target_xy - steps[0].target_xy))
+    assert abs(dist_base - 0.0315) < 1e-4
+    # Alturas de cara superior: 30 mm los dos de abajo, 60 mm el de arriba
+    assert abs(steps[0].target_top_z - 0.030) < 1e-4
+    assert abs(steps[1].target_top_z - 0.030) < 1e-4
+    assert abs(steps[2].target_top_z - 0.060) < 1e-4
+
+    checked = aex.verify_kinematics(steps, tcp_offset=0.071)
+    assert len(checked) == 3
+    for c in checked:
+        assert len(c['qs_down']) >= 1 and len(c['qs_up']) >= 1
+
+    # Con rotación de la zona 90°, los dos cubos base se alinean sobre Y en lugar de X
+    steps_rot, _ = aex.build_steps(usd, origin_xy=(0.30, -0.10), table_z=0.0, origin_yaw=np.pi / 2)
+    dxy = steps_rot[1].target_xy - steps_rot[0].target_xy
+    assert abs(dxy[0]) < 1e-4 and abs(abs(dxy[1]) - 0.0315) < 1e-4
+
+    # Fuera de alcance -> debe fallar antes de mover nada
+    with pytest.raises(pp.PlanError):
+        aex.build_steps(usd, origin_xy=(0.60, 0.0))
+
+
+def test_assembly_sim_generates_full_trajectory():
+    """Simula la pirámide 3 cubos (h=1.5 mm) y verifica fases, vacío y poses finales."""
+    import numpy as np
+    from lite6_handeye import assembly_sim
+
+    usd = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        '..', '..', '..', 'cad', 'piramide_3_cubos', 'piramide_3_cubos_h1.5mm.usda',
+    )
+    sim = assembly_sim.simulate_assembly(usd, origin_xy=(0.30, -0.10), origin_yaw_deg=0.0)
+    assert len(sim['parts']) == 3
+    assert len(sim['frames']) > 100
+    # Se trabaja en orden sobre los 3 cubos y el vacío se activa en cada uno
+    seen_active = []
+    for fr in sim['frames']:
+        if fr['active_name'] and (not seen_active or seen_active[-1] != fr['active_name']):
+            seen_active.append(fr['active_name'])
+    assert seen_active == ['cubo_izq', 'cubo_der', 'cubo_sup']
+    assert any(fr['vacuum'] for fr in sim['frames'])
+    # En el último cuadro todas las piezas están colocadas en su destino exacto
+    last = sim['frames'][-1]
+    assert all(p['status'] == 'colocado' for p in last['parts'])
+    for pm, ps in zip(sim['parts'], last['parts']):
+        assert np.linalg.norm(np.array(ps['center']) - np.array(pm['target_center'])) < 1e-4

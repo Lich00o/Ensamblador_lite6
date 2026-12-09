@@ -21,7 +21,10 @@ import os
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
-import cv2
+try:
+    import cv2
+except ImportError:
+    cv2 = None  # permite usar lite6_fk / lite6_ik_6dof sin OpenCV instalado
 import numpy as np
 from scipy.spatial.transform import Rotation
 
