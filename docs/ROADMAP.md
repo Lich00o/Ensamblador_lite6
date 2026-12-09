@@ -57,6 +57,10 @@ Cada etapa produce algo usable por sí solo.
 
 ### 5. STEP → plan de montaje
 
+> **2026-12-09: primera versión validada en el robot real** (pirámide de 3 cubos desde STEP → USD,
+> inventario por color con vista aérea, 3/3 piezas colocadas). Detalle y pendientes en `docs/ENSAMBLE_USD.md`.
+> Falta medir el error por pieza contra la aceptación de abajo.
+
 - Leer el ensamble con FreeCAD / OpenCascade: piezas, geometría y pose de cada pieza en el ensamble.
 - Orden de montaje por contactos y gravedad: una pieza va antes que las que se apoyan sobre ella.
 - Cara de agarre por pieza: plana, hacia arriba en la pose final, con área suficiente para la ventosa y cerca del centro de masa.

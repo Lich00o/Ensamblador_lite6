@@ -393,6 +393,15 @@ Seguimiento de personas — vibración y afinado (2026-11-16):
 
 ---
 
+## Fase 7 — Ensamble desde USD en el robot real
+
+> **✅ 2026-12-09.** Pirámide de 3 cubos (STEP → USD → plan → robot) armada completa con cubos de color
+> repartidos por la mesa: vista aérea con inventario por color, confirmación de cerca y agarre con
+> ventosa. Todo en `docs/ENSAMBLE_USD.md` (flujo, parámetros, lecciones del robot real y pendientes:
+> error por pieza, conector de la ventosa en la colisión, profundidad de la Astra con OrbbecSDK v1).
+
+---
+
 ## Fuera de alcance / decisiones pendientes
 
 - **Parte 1 del plan original (agente de programación autónomo):** no implementada. Es un proyecto
