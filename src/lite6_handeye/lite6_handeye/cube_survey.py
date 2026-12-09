@@ -136,27 +136,35 @@ def pick_candidate(inv: list[dict], want: str | None, zone_c) -> dict | None:
 
 
 def confirm(want: str | None, hue_near: float | None, height_near: float, size: float,
-            size_tol: float = 0.25) -> tuple[bool, str, str | None]:
+            size_tol: float = 0.25, check_size: bool = True) -> tuple[bool, str, str | None]:
     """Confirmación de cerca. Devuelve (ok, motivo, color visto).
 
-    Tamaño: el alto medido debe ser múltiplo de la arista (±size_tol aristas), o es otra pieza.
+    Tamaño (si check_size): el alto medido debe ser múltiplo de la arista (±size_tol aristas), o es otra
+    pieza. Con solo RGB el alto de cerca no es confiable (desde arriba casi no se ven los costados): en
+    ese caso check_size=False y el alto solo se informa.
     Color: el tono de cerca debe corresponder al color pedido."""
     seen, _ = hue_to_color(hue_near)
     k = height_near / size
-    if k < 0.5 or abs(k - round(k)) > size_tol:
+    if check_size and (k < 0.5 or abs(k - round(k)) > size_tol):
         return False, f'tamaño no coincide (alto {1000 * height_near:.1f} mm, arista {1000 * size:.0f} mm)', seen
     if want is not None:
         if seen is None:
             return False, 'de cerca no se distingue el color', None
         if seen != want:
             return False, f'es {seen}, se pedía {want}', seen
-    return True, f'{seen or "sin color"}, {int(round(k))} cubo(s) de alto', seen
+    alto = f'{int(round(k))} cubo(s) de alto' if check_size else f'alto medido {1000 * height_near:.1f} mm (no se usa)'
+    return True, f'{seen or "sin color"}, {alto}', seen
 
 
-def mark_rejected(item: dict, seen_color: str | None) -> None:
-    """Tras una confirmación fallida: si se vio el color real, el cubo queda identificado (sirve para
-    otra pieza); si no, se descarta."""
-    if seen_color is None:
+def mark_rejected(item: dict, seen_color: str | None, want: str | None = None, max_visits: int = 2) -> None:
+    """Tras una confirmación fallida.
+
+    - Color real visto y distinto del pedido: el cubo queda identificado (sirve para otra pieza).
+    - Sin color, o con el color pedido (falló por tamaño u otra cosa): se descarta. Si no, se elegiría
+      de nuevo para la misma pieza en un ciclo sin fin.
+    - Ningún cubo se visita más de max_visits veces."""
+    item['visits'] = item.get('visits', 0) + 1
+    if seen_color is None or seen_color == want or item['visits'] >= max_visits:
         item['bad'] = True
     else:
         item['color'] = seen_color

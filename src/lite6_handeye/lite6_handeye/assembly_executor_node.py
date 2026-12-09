@@ -88,6 +88,7 @@ class AssemblyExecutorNode(Node):
         d('piece_colors', '')                 # 'cubo_izq:rojo,cubo_der:azul' (vacío: color del USD o cualquiera)
         d('conf_residual_px', 6.0)            # ajuste de silueta máx. para identificar color desde arriba
         d('hue_tol', 10.0)                    # distancia de tono máx. (0-179) para identificar desde arriba
+        d('confirm_height', False)            # exigir alto = múltiplo de la arista (solo con un alto confiable)
 
         P = lambda n: self.get_parameter(n).value  # noqa: E731
         self.P = P
@@ -305,13 +306,14 @@ class AssemblyExecutorNode(Node):
                     c['bad'] = True
                     self.log('  de cerca no lo veo: descartado')
                     continue
-                ok, why, seen = cs.confirm(want, f['hue'], f['height'], self.size)
+                check = bool(self.P('confirm_height'))
+                ok, why, seen = cs.confirm(want, f['hue'], f['height'], self.size, check_size=check)
                 self.log(f'  confirmación: {why}')
                 if not ok:
-                    cs.mark_rejected(c, seen)
+                    cs.mark_rejected(c, seen, want)
                     continue
                 inv.remove(c)
-                k = max(1, int(round(f['height'] / self.size)))
+                k = max(1, int(round(f['height'] / self.size))) if check else 1
                 self.log(f'  agarro a {1000 * k * self.size:.0f} mm')
                 return f['x'], f['y'], f['yaw'], self.table_z + k * self.size, inv
             if attempt == 0:

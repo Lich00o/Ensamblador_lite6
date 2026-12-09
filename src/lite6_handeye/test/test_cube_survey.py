@@ -98,3 +98,27 @@ def test_dedupe_keeps_best_residual():
     out = cs.dedupe(found, S)
     assert len(out) == 2
     assert min(o['residual_px'] for o in out if o['x'] < 0.27) == 2.0
+
+
+def test_size_failure_does_not_loop():
+    """Regresión 2026-12-09: falla por tamaño con el color pedido -> se reelegía para siempre."""
+    inv = cs.build_inventory([_f(0.15, 0.25)], [79.0], S, 0.42)
+    c = cs.pick_candidate(inv, 'verde', ZONE)
+    ok, _, seen = cs.confirm('verde', 79.0, 0.0153, S)
+    assert not ok and seen == 'verde'
+    cs.mark_rejected(c, seen, 'verde')
+    assert cs.pick_candidate(inv, 'verde', ZONE) is None
+
+
+def test_confirm_without_size_check():
+    ok, why, seen = cs.confirm('verde', 79.0, 0.0153, S, check_size=False)
+    assert ok and seen == 'verde' and 'no se usa' in why
+
+
+def test_max_visits():
+    inv = cs.build_inventory([_f(0.15, 0.25, res=9.0)], [112.0], S, 0.42)
+    c = inv[0]
+    cs.mark_rejected(c, 'azul', 'rojo')
+    assert not c['bad']
+    cs.mark_rejected(c, 'azul', 'rojo')
+    assert c['bad']
