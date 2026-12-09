@@ -80,6 +80,7 @@ class AssemblyExecutorNode(Node):
         d('joint_vel', 0.3)
         d('lin_speed', 0.02)
         d('dry_run', False)
+        d('survey_only', False)                # solo vista aérea + inventario, sin agarrar nada
         # Vista aérea inicial (inventario de cubos de la mesa)
         d('survey_view_m', 0.45)              # altura de la cámara sobre la mesa; si no hay IK baja de a 2.5 cm
         d('survey_offset_xy', [0.0, 0.0])     # desplazamiento del centro de la vista respecto de recogida (m)
@@ -357,6 +358,20 @@ class AssemblyExecutorNode(Node):
         clear = float(self.P('clearance_m'))
         max_placed_z = self.table_z
         inv = None
+
+        if self.P('survey_only'):
+            floor = self.table_z + self.size + 0.03
+            inv = self.survey(K, Dd, steps, floor)
+            for st in steps:
+                want = cs.want_color(st.name, st.color, self.piece_colors)
+                c = cs.pick_candidate(inv, want, self.zone_c)
+                self.log(f'  {st.name} ({want or "cualquiera"}) -> '
+                         + (f'({1000 * c["x"]:.0f}, {1000 * c["y"]:.0f}) mm '
+                            f'{"identificado" if c["confident"] else "dudoso, se confirmaría de cerca"}'
+                            if c else 'SIN CANDIDATO'))
+            self.move_joint(self.q_view, floor)
+            self.log('survey_only: listo, no se agarró nada')
+            return
 
         for idx, st in enumerate(steps, 1):
             self.log(f'[{idx}/{len(steps)}] buscando pieza para {st.name}')
