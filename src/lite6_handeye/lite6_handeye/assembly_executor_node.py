@@ -89,6 +89,7 @@ class AssemblyExecutorNode(Node):
         d('conf_residual_px', 6.0)            # ajuste de silueta máx. para identificar color desde arriba
         d('hue_tol', 10.0)                    # distancia de tono máx. (0-179) para identificar desde arriba
         d('confirm_height', False)            # exigir alto = múltiplo de la arista (solo con un alto confiable)
+        d('xy_correction', False)             # aplicar xy_correction.yaml (touch_test; fuera de su zona extrapola)
 
         P = lambda n: self.get_parameter(n).value  # noqa: E731
         self.P = P
@@ -110,6 +111,7 @@ class AssemblyExecutorNode(Node):
             raise RuntimeError(f'sin IK para la vista general a {P("wide_view_m"):.2f} m')
         self.q_view = self.q_obs if self.use_ref else q_view
         self.piece_colors = cs.parse_piece_colors(str(P('piece_colors')))
+        self.xy_corr = yaml.safe_load(open(D + 'xy_correction.yaml')) if P('xy_correction') else None
         self.survey_c = self.zone_c + np.array(P('survey_offset_xy'), dtype=float)
         self.q_survey, self.survey_h = None, None
         h = float(P('survey_view_m'))
@@ -172,7 +174,10 @@ class AssemblyExecutorNode(Node):
     def vacuum(self, on: bool):
         if not self.vac.wait_for_service(timeout_sec=3.0):
             raise Abort('sin servicio /ufactory/set_vacuum_gripper')
-        r = self.wait(self.vac.call_async(self.VacReq(on=on, wait=True, timeout=3.0, sync=False)), timeout=8.0)
+        # wait=False como real_pick_test: con wait=True el driver consulta el módulo por el bus de la
+        # herramienta hasta confirmar la succión, y en el Lite 6 real eso dio C19 (End Module
+        # Communication Error) + ret=41 las dos veces (2026-12-09). La pausa posterior la da quien llama.
+        r = self.wait(self.vac.call_async(self.VacReq(on=on, wait=False, timeout=3.0, sync=False)), timeout=8.0)
         self.log(f'vacío {"ON" if on else "OFF"} (ret={r.ret})')
         if r.ret != 0:
             raise Abort(f'vacío falló (ret={r.ret})')
@@ -228,9 +233,13 @@ class AssemblyExecutorNode(Node):
         T = pp.lite6_fk(self.q()) @ self.X
         c_uv = det.project([[x, y, self.table_z + self.size]], T, K, Dd)[0]
         hue = det.dominant_hue(bgr, c_uv)
+        # Alto libre solo si se va a exigir (confirm_height). Con solo RGB el alto ajustado sale mal
+        # (~15 mm en cubos de 30) y, como la cámara no está sobre el cubo, ese error corre el centro
+        # varios mm. Con el alto fijo en la arista se repite lo que funcionaba en real_pick_test.
+        fit_h = bool(self.P('confirm_height'))
         found = det.detect_cubes_diff(
             bgr, None, T, K, Dd, [x, y], [0.10, 0.10], self.size, self.table_z,
-            max_residual_px=float(self.P('max_residual_px')), min_sat=120, fit_height=True, hue=hue,
+            max_residual_px=float(self.P('max_residual_px')), min_sat=120, fit_height=fit_h, hue=hue,
         )
         if not found:
             return None
@@ -238,6 +247,11 @@ class AssemblyExecutorNode(Node):
         if np.hypot(f['x'] - x, f['y'] - y) > self.size:
             return None
         f['hue'] = hue
+        if self.xy_corr is not None:
+            c = self.xy_corr
+            e = np.array(c['b_mm']) + np.array(c['M']) @ (1000 * np.array([f['x'], f['y']]) - np.array(c['p0_mm']))
+            f['x'], f['y'] = f['x'] - e[0] / 1000.0, f['y'] - e[1] / 1000.0
+            self.log(f'  corrección xy: dx={-e[0]:+.2f} dy={-e[1]:+.2f} mm')
         return f
 
     def look(self, q_look, floor, K, Dd, ref, center, search, min_sat, residual):
