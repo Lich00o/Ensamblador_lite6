@@ -16,6 +16,24 @@ def _freecad():
     return pytest.importorskip('FreeCAD')
 
 
+# Pirámide de referencia: en el repo (cad/) o, dentro del contenedor lite6_gpu, en la carpeta
+# montada docker/data/ensambles (/home/ubuntu/.ros/lite6_handeye/ensambles).
+_PIRAMIDE = 'piramide_3_cubos_h1.5mm.usda'
+_PIRAMIDE_DIRS = (
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'cad', 'piramide_3_cubos'),
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'docker', 'data', 'ensambles'),
+    '/home/ubuntu/.ros/lite6_handeye/ensambles',
+)
+
+
+def _piramide_usd():
+    for d in _PIRAMIDE_DIRS:
+        p = os.path.normpath(os.path.join(d, _PIRAMIDE))
+        if os.path.isfile(p):
+            return p
+    pytest.skip(f'no se encontró {_PIRAMIDE} en {_PIRAMIDE_DIRS}')
+
+
 def test_cad_to_usd_from_step_tower(tmp_path):
     """Exporta un STEP multi-pieza (torre de 3 cubos) a USD, infiere uniones y valida 1 a 1."""
     FreeCAD = _freecad()
@@ -143,10 +161,7 @@ def test_assembly_exec_steps_and_ik():
     from lite6_handeye import assembly_exec as aex
     from lite6_handeye import pick_place as pp
 
-    usd = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
-        '..', '..', '..', 'cad', 'piramide_3_cubos', 'piramide_3_cubos_h1.5mm.usda',
-    )
+    usd = _piramide_usd()
     steps, warns = aex.build_steps(usd, origin_xy=(0.30, -0.10), table_z=0.0, origin_yaw=0.0)
     assert [s.name for s in steps] == ['cubo_izq', 'cubo_der', 'cubo_sup']
     assert any('puente' in w for w in warns)
@@ -178,10 +193,7 @@ def test_assembly_sim_generates_full_trajectory():
     import numpy as np
     from lite6_handeye import assembly_sim
 
-    usd = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
-        '..', '..', '..', 'cad', 'piramide_3_cubos', 'piramide_3_cubos_h1.5mm.usda',
-    )
+    usd = _piramide_usd()
     sim = assembly_sim.simulate_assembly(usd, origin_xy=(0.30, -0.10), origin_yaw_deg=0.0)
     assert len(sim['parts']) == 3
     assert len(sim['frames']) > 100

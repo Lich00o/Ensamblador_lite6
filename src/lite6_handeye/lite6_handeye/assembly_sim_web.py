@@ -33,6 +33,8 @@ def discover_usds(repo_root: str) -> list[dict]:
     patterns = [
         os.path.join(repo_root, 'cad', '**', '*.usd*'),
         os.path.join(repo_root, 'docker', 'data', 'ensambles', '*.usd*'),
+        # dentro del contenedor lite6_gpu (docker/data montado aquí)
+        '/home/ubuntu/.ros/lite6_handeye/ensambles/*.usd*',
     ]
     found = []
     seen = set()
