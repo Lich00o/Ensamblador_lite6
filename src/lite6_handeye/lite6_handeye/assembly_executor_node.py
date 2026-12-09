@@ -3,18 +3,24 @@
 Flujo (servicio ~/assemble, std_srvs/Trigger):
   1. Lee el archivo USD (`usd_path`), valida coherencia, factibilidad con ventosa y la cinemática
      inversa continua (IK) de TODAS las colocaciones ANTES de mover el brazo.
-  2. Por cada pieza del plan (`assembly_exec.build_steps`):
-     - Mira la zona `recogida` (`zonas.yaml`) y detecta un cubo disponible (`piece_detector`).
-     - Mide su altura de cerca (`fit_height=True`, soporta pilas de cubos en recogida).
+  2. Vista aérea inicial (`survey_view_m`, más alta que la vista de la zona): inventario de los cubos
+     de la mesa con posición, color y alto (`cube_survey`), aunque estén fuera del campo visual de la
+     vista de la zona `recogida`. Si desde arriba no se ve ninguno, usa la vista de la zona.
+  3. Por cada pieza del plan (`assembly_exec.build_steps`):
+     - Elige un cubo del inventario: el del color pedido (`piece_colors` o displayColor del USD) si
+       desde arriba se identificó con poco error; si no, visita los de color dudoso.
+     - De cerca (`near_view_m`) confirma color y tamaño y mide su altura (soporta pilas). Si no
+       coincide, prueba el siguiente; sin candidatos, repite la vista aérea una vez.
      - Baja verticalmente, presiona `press_m`, enciende el vacío y levanta a altura segura.
      - Traslada a la aproximación de la pieza en la zona de ensamble (`assembly_origin_xy`),
        ajusta el giro (`place_yaw`), baja en recta, apaga el vacío y sube en vertical.
-  3. Al finalizar todas las piezas vuelve a `q_view`. Si `dry_run:=true`, solo valida y registra
+  4. Al finalizar todas las piezas vuelve a `q_view`. Si `dry_run:=true`, solo valida y registra
      los pasos sin mover el robot.
 
     ros2 run lite6_handeye assembly_executor --ros-args \\
         -p usd_path:=/home/ubuntu/.ros/lite6_handeye/ensambles/piramide_3_cubos_h1.5mm.usda \\
-        -p assembly_origin_xy:="[0.30, -0.10]"
+        -p assembly_origin_xy:="[0.30, -0.10]" \\
+        -p piece_colors:="cubo_izq:rojo,cubo_der:azul,cubo_sup:amarillo"   # opcional
 """
 from __future__ import annotations
 
@@ -38,6 +44,7 @@ from trajectory_msgs.msg import JointTrajectoryPoint
 
 from lite6_handeye import assembly_exec as aex
 from lite6_handeye import calib_io
+from lite6_handeye import cube_survey as cs
 from lite6_handeye import pick_place as pp
 from lite6_handeye import piece_detector as det
 from lite6_handeye.image_conv import image_to_numpy, to_bgr
@@ -73,6 +80,13 @@ class AssemblyExecutorNode(Node):
         d('joint_vel', 0.3)
         d('lin_speed', 0.02)
         d('dry_run', False)
+        # Vista aérea inicial (inventario de cubos de la mesa)
+        d('survey_view_m', 0.45)              # altura de la cámara sobre la mesa; si no hay IK baja de a 2.5 cm
+        d('survey_offset_xy', [0.0, 0.0])     # desplazamiento del centro de la vista respecto de recogida (m)
+        d('survey_search_m', [0.45, 0.45])    # área de mesa analizada en la vista aérea (m)
+        d('piece_colors', '')                 # 'cubo_izq:rojo,cubo_der:azul' (vacío: color del USD o cualquiera)
+        d('conf_residual_px', 6.0)            # ajuste de silueta máx. para identificar color desde arriba
+        d('hue_tol', 10.0)                    # distancia de tono máx. (0-179) para identificar desde arriba
 
         P = lambda n: self.get_parameter(n).value  # noqa: E731
         self.P = P
@@ -93,6 +107,20 @@ class AssemblyExecutorNode(Node):
         if not ok or not pp.within_limits(q_view):
             raise RuntimeError(f'sin IK para la vista general a {P("wide_view_m"):.2f} m')
         self.q_view = self.q_obs if self.use_ref else q_view
+        self.piece_colors = cs.parse_piece_colors(str(P('piece_colors')))
+        self.survey_c = self.zone_c + np.array(P('survey_offset_xy'), dtype=float)
+        self.q_survey, self.survey_h = None, None
+        h = float(P('survey_view_m'))
+        while h > float(P('wide_view_m')) + 1e-6:
+            T_s = pp.lite6_fk(self.q_obs)
+            T_s[:3, 3] += np.r_[self.survey_c - self.zone_c, h - float(z['observacion']['altura_m'])]
+            q_s, ok = pp.lite6_ik_6dof(T_s, self.q_obs)
+            if ok and pp.within_limits(q_s):
+                self.q_survey, self.survey_h = q_s, h
+                break
+            h -= 0.025
+        if self.q_survey is None:
+            self.get_logger().warn('sin IK para la vista aérea: se usa solo la vista de la zona')
         self.X = calib_io.tf_dict_to_T(calib_io.load_result(D + 'lite6_zed_calib.yaml')['eef_to_optical'])
 
         cb = ReentrantCallbackGroup()
@@ -203,11 +231,79 @@ class AssemblyExecutorNode(Node):
             max_residual_px=float(self.P('max_residual_px')), min_sat=120, fit_height=True, hue=hue,
         )
         if not found:
-            raise Abort('de cerca no veo la pieza en recogida')
+            return None
         f = min(found, key=lambda d: np.hypot(d['x'] - x, d['y'] - y))
-        k = max(1, int(round(f['height'] / self.size)))
-        self.log(f'recogida: alto {1000 * f["height"]:.1f} mm -> {k} cubo(s); agarro a {1000 * k * self.size:.0f} mm')
-        return f['x'], f['y'], f['yaw'], self.table_z + k * self.size
+        if np.hypot(f['x'] - x, f['y'] - y) > self.size:
+            return None
+        f['hue'] = hue
+        return f
+
+    def look(self, q_look, floor, K, Dd, ref, center, search, min_sat, residual):
+        """Va a q_look, toma foto y devuelve (detecciones, tonos)."""
+        self.move_joint(q_look, floor)
+        time.sleep(0.8)
+        bgr = self.grab_bgr()
+        T = pp.lite6_fk(self.q()) @ self.X
+        found = det.detect_cubes_diff(
+            bgr, ref, T, K, Dd, center, list(search), self.size, self.table_z,
+            max_residual_px=residual, min_sat=min_sat, fit_height=True,
+        )
+        hues = []
+        for f in found:
+            uv = det.project([[f['x'], f['y'], self.table_z + f['height']]], T, K, Dd)[0]
+            hues.append(det.dominant_hue(bgr, uv, min_sat=int(self.P('wide_min_saturation')), r=6))
+        return found, hues
+
+    def survey(self, K, Dd, steps, floor):
+        """Inventario de cubos: vista aérea; si no ve ninguno, la vista de la zona recogida."""
+        reach = float(self.P('reach_m'))
+        excl = [s.target_xy for s in steps]
+        res = float(self.P('max_residual_px')) * 2.0
+        kw = dict(conf_residual_px=float(self.P('conf_residual_px')), hue_tol=float(self.P('hue_tol')))
+        if self.q_survey is not None:
+            found, hues = self.look(self.q_survey, floor, K, Dd, None, self.survey_c, self.P('survey_search_m'),
+                                    int(self.P('wide_min_saturation')), res)
+            inv = cs.build_inventory(found, hues, self.size, reach, excl, **kw)
+            self.log(f'vista aérea ({1000 * self.survey_h:.0f} mm): {cs.summary(inv)}')
+            if inv:
+                return inv
+        found, hues = self.look(self.q_view, floor, K, Dd, self.ref if self.use_ref else None, self.zone_c,
+                                self.P('search_size_m'),
+                                int(self.P('min_saturation') if self.use_ref else self.P('wide_min_saturation')), res)
+        inv = cs.build_inventory(found, hues, self.size, reach, excl, **kw)
+        self.log(f'vista de la zona recogida: {cs.summary(inv)}')
+        return inv
+
+    def acquire(self, st, inv, K, Dd, steps, floor):
+        """Elige y confirma de cerca un cubo para la pieza st. Devuelve (x, y, yaw, z_tope, inv)."""
+        want = cs.want_color(st.name, st.color, self.piece_colors)
+        for attempt in range(2):
+            if inv is None or attempt == 1:
+                inv = self.survey(K, Dd, steps, floor)
+            while True:
+                c = cs.pick_candidate(inv, want, self.zone_c)
+                if c is None:
+                    break
+                how = 'identificado desde arriba' if c['confident'] else 'color dudoso, confirmo de cerca'
+                self.log(f'{st.name} ({want or "cualquier color"}): voy a ({1000 * c["x"]:.0f}, '
+                         f'{1000 * c["y"]:.0f}) mm, {how}')
+                f = self.measure_height(c['x'], c['y'], K, Dd)
+                if f is None:
+                    c['bad'] = True
+                    self.log('  de cerca no lo veo: descartado')
+                    continue
+                ok, why, seen = cs.confirm(want, f['hue'], f['height'], self.size)
+                self.log(f'  confirmación: {why}')
+                if not ok:
+                    cs.mark_rejected(c, seen)
+                    continue
+                inv.remove(c)
+                k = max(1, int(round(f['height'] / self.size)))
+                self.log(f'  agarro a {1000 * k * self.size:.0f} mm')
+                return f['x'], f['y'], f['yaw'], self.table_z + k * self.size, inv
+            if attempt == 0:
+                self.log(f'sin candidatos para {st.name}: repito la vista aérea')
+        raise Abort(f'no hay cubo {want or ""} disponible al alcance para {st.name}'.replace('  ', ' '))
 
     def _on_assemble(self, req, res):
         if self.busy:
@@ -245,6 +341,11 @@ class AssemblyExecutorNode(Node):
         )
         checked = aex.verify_kinematics(steps, tcp_offset=self.tcp, seed_q=self.q_view)
         self.log(aex.format_plan(steps, warns, checked))
+        for st in steps:
+            self.log(f'  color pedido {st.name}: {cs.want_color(st.name, st.color, self.piece_colors) or "cualquiera"}')
+        if self.q_survey is not None:
+            self.log(f'vista aérea: cámara a {1000 * self.survey_h:.0f} mm sobre ({1000 * self.survey_c[0]:.0f}, '
+                     f'{1000 * self.survey_c[1]:.0f}) mm, área {self.P("survey_search_m")} m (IK OK)')
         if self.P('dry_run'):
             self.log('dry_run activo: plan e IK verificados sin mover el robot')
             return
@@ -252,29 +353,15 @@ class AssemblyExecutorNode(Node):
         if self.info is None:
             raise Abort('sin camera_info')
         K, Dd = np.array(self.info.k).reshape(3, 3), np.array(self.info.d)
-        reach = float(self.P('reach_m'))
         press = float(self.P('press_m'))
         clear = float(self.P('clearance_m'))
         max_placed_z = self.table_z
+        inv = None
 
         for idx, st in enumerate(steps, 1):
             self.log(f'[{idx}/{len(steps)}] buscando pieza para {st.name}')
-            self.move_joint(self.q_view, max(max_placed_z, self.table_z + self.size) + 0.03)
-            time.sleep(0.8)
-            bgr = self.grab_bgr()
-            T_obs = pp.lite6_fk(self.q()) @ self.X
-            found = det.detect_cubes_diff(
-                bgr, self.ref if self.use_ref else None, T_obs, K, Dd, self.zone_c,
-                list(self.P('search_size_m')), self.size, self.table_z,
-                max_residual_px=float(self.P('max_residual_px')) * 2.0,
-                min_sat=int(self.P('min_saturation') if self.use_ref else self.P('wide_min_saturation')),
-                fit_height=True,
-            )
-            reachable = [f for f in found if np.hypot(f['x'], f['y']) <= reach]
-            if not reachable:
-                raise Abort(f'no hay piezas disponibles al alcance en recogida para {st.name}')
-            pick = min(reachable, key=lambda f: np.hypot(f['x'] - self.zone_c[0], f['y'] - self.zone_c[1]))
-            px, py, p_yaw, p_top = self.measure_height(pick['x'], pick['y'], K, Dd)
+            floor = max(max_placed_z, self.table_z + self.size) + 0.03
+            px, py, p_yaw, p_top, inv = self.acquire(st, inv, K, Dd, steps, floor)
 
             # Pick
             pick_tool_yaw = float(np.arctan2(py, px))

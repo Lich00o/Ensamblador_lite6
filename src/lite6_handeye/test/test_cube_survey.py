@@ -1,0 +1,88 @@
+"""Tests del inventario de cubos desde la vista aérea (cube_survey)."""
+import pytest
+
+from lite6_handeye import cube_survey as cs
+
+S = 0.030
+ZONE = (0.276, 0.276)
+
+
+def _f(x, y, res=2.0, h=S):
+    return {'x': x, 'y': y, 'yaw': 0.0, 'residual_px': res, 'height': h}
+
+
+def test_hue_to_color_and_red_wraparound():
+    assert cs.hue_to_color(2.0)[0] == 'rojo'
+    assert cs.hue_to_color(178.0)[0] == 'rojo'
+    assert cs.hue_to_color(114.0)[0] == 'azul'
+    assert cs.hue_to_color(None) == (None, float('inf'))
+    assert cs.rgb_to_color((1.0, 0.0, 0.0)) == 'rojo'
+    assert cs.rgb_to_color((0.0, 0.2, 1.0)) == 'azul'
+    assert cs.rgb_to_color((0.8, 0.8, 0.8)) is None
+
+
+def test_parse_piece_colors():
+    assert cs.parse_piece_colors('cubo_izq:rojo, cubo_der:azul') == {'cubo_izq': 'rojo', 'cubo_der': 'azul'}
+    assert cs.parse_piece_colors('') == {}
+    with pytest.raises(ValueError):
+        cs.parse_piece_colors('cubo_izq=rojo')
+    with pytest.raises(ValueError):
+        cs.parse_piece_colors('cubo_izq:fucsia_neon')
+    # el parámetro manda sobre el color del USD
+    assert cs.want_color('cubo_izq', (0.0, 0.0, 1.0), {'cubo_izq': 'rojo'}) == 'rojo'
+    assert cs.want_color('cubo_der', (0.0, 0.0, 1.0), {}) == 'azul'
+    assert cs.want_color('cubo_sup', None, {}) is None
+
+
+def test_inventory_confidence_exclusion_and_reach():
+    found = [_f(0.25, 0.25), _f(0.30, 0.30, res=9.0), _f(0.32, 0.20), _f(0.30, -0.10), _f(0.40, 0.30)]
+    hues = [1.0, 112.0, 40.0, 60.0, 60.0]   # rojo claro; azul con mala silueta; tono ambiguo; ...
+    inv = cs.build_inventory(found, hues, S, reach_m=0.42, exclude_xy=[(0.30, -0.10)])
+    assert len(inv) == 4                     # el que está sobre un destino del ensamble se excluye
+    by = {(round(c['x'], 2), round(c['y'], 2)): c for c in inv}
+    assert by[(0.25, 0.25)]['confident'] and by[(0.25, 0.25)]['color'] == 'rojo'
+    assert not by[(0.30, 0.30)]['confident'] and by[(0.30, 0.30)]['color_guess'] == 'azul'
+    assert not by[(0.32, 0.20)]['confident']                  # tono a 13 de amarillo y de verde
+    assert not by[(0.40, 0.30)]['reachable']                  # 0.5 m del origen
+    assert 'fuera de alcance' in cs.summary(inv)
+
+
+def test_pick_candidate_prefers_identified_then_doubtful():
+    inv = cs.build_inventory([_f(0.25, 0.25), _f(0.27, 0.27, res=9.0), _f(0.20, 0.33)],
+                             [1.0, 112.0, 112.0], S, reach_m=0.42)
+    assert cs.pick_candidate(inv, 'rojo', ZONE)['x'] == pytest.approx(0.25)
+    assert cs.pick_candidate(inv, 'azul', ZONE)['x'] == pytest.approx(0.20)       # identificado azul
+    # verde: ninguno identificado -> se visita el de color dudoso
+    assert cs.pick_candidate(inv, 'verde', ZONE)['x'] == pytest.approx(0.27)
+    # cualquiera: el identificado más cercano a recogida
+    assert cs.pick_candidate(inv, None, ZONE)['x'] == pytest.approx(0.25)
+
+
+def test_confirm_size_and_color():
+    assert cs.confirm('rojo', 3.0, 0.0305, S)[0]
+    ok, why, seen = cs.confirm('rojo', 112.0, 0.030, S)
+    assert not ok and seen == 'azul' and 'azul' in why
+    assert not cs.confirm(None, 3.0, 0.045, S)[0]             # 1.5 aristas: no es un cubo de 30 mm
+    assert cs.confirm(None, 3.0, 0.061, S)[0]                 # pila de 2
+    assert not cs.confirm('rojo', None, 0.030, S)[0]
+
+
+def test_acquire_flow_with_rejections():
+    """Recorre el mismo flujo que el nodo: dudoso -> confirmación falla -> queda identificado y sirve luego."""
+    inv = cs.build_inventory([_f(0.27, 0.27, res=9.0), _f(0.22, 0.30, res=9.0)], [112.0, 60.0], S, 0.42)
+    truth = {0.27: 112.0, 0.22: 60.0}            # tono real visto de cerca
+    c = cs.pick_candidate(inv, 'verde', ZONE)
+    assert c['x'] == pytest.approx(0.27)         # el dudoso más cercano a recogida
+    ok, _, seen = cs.confirm('verde', truth[round(c['x'], 2)], S, S)
+    assert not ok
+    cs.mark_rejected(c, seen)
+    c2 = cs.pick_candidate(inv, 'verde', ZONE)
+    assert c2['x'] == pytest.approx(0.22)
+    assert cs.confirm('verde', truth[0.22], S, S)[0]
+    inv.remove(c2)
+    # el rechazado quedó identificado como azul y se elige directo para una pieza azul
+    c3 = cs.pick_candidate(inv, 'azul', ZONE)
+    assert c3 is c and c3['confident']
+    # sin color visible de cerca -> se descarta
+    cs.mark_rejected(c3, None)
+    assert cs.pick_candidate(inv, None, ZONE) is None
