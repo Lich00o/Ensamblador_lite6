@@ -80,6 +80,7 @@ class AssemblyExecutorNode(Node):
         d('joint_vel', 0.3)
         d('lin_speed', 0.02)
         d('dry_run', False)
+        d('start_step', 1)                    # retomar desde esta pieza (1 = todas); las anteriores ya están
         d('survey_only', False)                # solo vista aérea + inventario, sin agarrar nada
         # Vista aérea inicial (inventario de cubos de la mesa)
         d('survey_view_m', 0.45)              # altura de la cámara sobre la mesa; si no hay IK baja de a 2.5 cm
@@ -221,13 +222,13 @@ class AssemblyExecutorNode(Node):
         raw, enc = image_to_numpy(self.img)
         return to_bgr(raw, enc)
 
-    def measure_height(self, x: float, y: float, K, Dd):
+    def measure_height(self, x: float, y: float, K, Dd, floor: float):
         T_eef = pp.lite6_fk(self.q()).copy()
         T_eef[:3, 3] += np.array([x, y, self.table_z + float(self.P('near_view_m'))]) - (T_eef @ self.X)[:3, 3]
         q_t, ok = pp.lite6_ik_6dof(T_eef, self.q())
         if not ok or not pp.within_limits(q_t):
             raise Abort('sin IK para mirar la pieza de cerca')
-        self.move_joint(q_t, self.table_z + 0.10)
+        self.move_joint(q_t, floor)
         time.sleep(0.8)
         bgr = self.grab_bgr()
         T = pp.lite6_fk(self.q()) @ self.X
@@ -315,7 +316,7 @@ class AssemblyExecutorNode(Node):
                 how = 'identificado desde arriba' if c['confident'] else 'color dudoso, confirmo de cerca'
                 self.log(f'{st.name} ({want or "cualquier color"}): voy a ({1000 * c["x"]:.0f}, '
                          f'{1000 * c["y"]:.0f}) mm, {how}')
-                f = self.measure_height(c['x'], c['y'], K, Dd)
+                f = self.measure_height(c['x'], c['y'], K, Dd, floor)
                 if f is None:
                     c['bad'] = True
                     self.log('  de cerca no lo veo: descartado')
@@ -401,7 +402,14 @@ class AssemblyExecutorNode(Node):
             self.log('survey_only: listo, no se agarró nada')
             return
 
+        start = int(self.P('start_step'))
+        if start > 1:
+            done = steps[:start - 1]
+            max_placed_z = max([max_placed_z] + [s.target_top_z for s in done])
+            self.log(f'retomo desde la pieza {start}: ya colocadas {", ".join(s.name for s in done)}')
         for idx, st in enumerate(steps, 1):
+            if idx < start:
+                continue
             self.log(f'[{idx}/{len(steps)}] buscando pieza para {st.name}')
             floor = max(max_placed_z, self.table_z + self.size) + 0.03
             px, py, p_yaw, p_top, inv = self.acquire(st, inv, K, Dd, steps, floor)
