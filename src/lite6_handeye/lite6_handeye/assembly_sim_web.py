@@ -736,8 +736,9 @@ window.draw3d = function (sim, fr) {
 };
 
 window.setCam3d = function (yaw, pitch) {
-  const d = 1.0, t = TGT;
-  const p = [t[0] + d * Math.cos(pitch) * Math.cos(yaw + Math.PI * 0.75), t[1] + d * Math.cos(pitch) * Math.sin(yaw + Math.PI * 0.75), t[2] + d * Math.sin(pitch)];
+  // yaw 0 = desde +x (frente al robot, mirando hacia la base); la mesa de trabajo queda delante
+  const d = 1.35, t = TGT;
+  const p = [t[0] + d * Math.cos(pitch) * Math.cos(yaw), t[1] + d * Math.cos(pitch) * Math.sin(yaw), t[2] + d * Math.sin(pitch)];
   camera.position.copy(R2T(p)); controls.target.copy(R2T(t)); controls.update();
 };
 window.setCam3d(0.75, 0.55);
