@@ -90,7 +90,7 @@ class AssemblyExecutorNode(Node):
         d('start_step', 1)                    # retomar desde esta pieza (1 = todas); las anteriores ya están
         d('survey_only', False)                # solo vista aérea + inventario, sin agarrar nada
         # Vista aérea inicial (inventario de cubos de la mesa)
-        d('survey_view_m', 0.475)             # altura máx. de la cámara sobre la mesa; si no hay IK baja de a 2.5 cm. A 0.525 la cámara choca con el brazo
+        d('survey_view_m', 0.425)             # altura máx. de la cámara sobre la mesa; si no hay IK baja de a 2.5 cm. A 0.475-0.525 la cámara choca con el brazo
         d('pick_area_r_m', [0.15, 0.42])      # área de trabajo: radio mín./máx. desde la base (m)
         d('pick_area_deg', [-90.0, 90.0])     # área de trabajo: ángulo mín./máx. atan2(y, x) (grados)
         d('scan_edge_m', 0.03)                # borde de cada foto que no cuenta como visto (cubos cortados)
