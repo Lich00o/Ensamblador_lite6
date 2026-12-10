@@ -59,8 +59,8 @@ def test_pick_candidate_prefers_identified_then_doubtful():
     assert cs.pick_candidate(inv, 'azul', ZONE)['x'] == pytest.approx(0.20)       # identificado azul
     # verde: ninguno identificado -> se visita el de color dudoso
     assert cs.pick_candidate(inv, 'verde', ZONE)['x'] == pytest.approx(0.27)
-    # cualquiera: el identificado más cercano a recogida
-    assert cs.pick_candidate(inv, None, ZONE)['x'] == pytest.approx(0.25)
+    # cualquiera: entre los identificados gana el aislado; el de (0.25, 0.25) tiene un vecino pegado
+    assert cs.pick_candidate(inv, None, ZONE)['x'] == pytest.approx(0.20)
 
 
 def test_confirm_size_and_color():
@@ -122,3 +122,54 @@ def test_max_visits():
     assert not c['bad']
     cs.mark_rejected(c, 'azul', 'rojo')
     assert c['bad']
+
+
+def _fe(x, y, edge, res=2.0):
+    d = _f(x, y, res=res)
+    d['edge_m'] = edge
+    return d
+
+
+def test_same_color_prefers_nominal_size():
+    """Dos cubos verdes: gana el de arista más cercana a 30 mm aunque esté más lejos de recogida."""
+    inv = cs.build_inventory([_fe(0.27, 0.27, 0.026), _fe(0.20, 0.33, 0.0305)], [79.0, 79.0], S, 0.42)
+    c = cs.pick_candidate(inv, 'verde', ZONE, S)
+    assert c['x'] == pytest.approx(0.20)
+    assert 'mejor de 2' in c['why']
+
+
+def test_same_color_tiebreak_residual_crowding_distance():
+    # misma arista: gana el de menor residuo
+    inv = cs.build_inventory([_fe(0.27, 0.27, 0.030, res=5.5), _fe(0.20, 0.33, 0.030, res=1.0)],
+                             [79.0, 79.0], S, 0.42)
+    assert cs.pick_candidate(inv, 'verde', ZONE, S)['x'] == pytest.approx(0.20)
+    # todo igual salvo un vecino pegado (otro color a 5 mm de luz): gana el aislado
+    inv = cs.build_inventory([_fe(0.27, 0.27, 0.030), _fe(0.29, 0.20, 0.030), _fe(0.305, 0.27, 0.030)],
+                             [79.0, 79.0, 179.0], S, 0.42)
+    assert cs.pick_candidate(inv, 'verde', ZONE, S)['x'] == pytest.approx(0.29)
+    # un único candidato: sin detalle de comparación
+    inv = cs.build_inventory([_fe(0.27, 0.27, 0.030)], [79.0], S, 0.42)
+    assert cs.pick_candidate(inv, 'verde', ZONE, S)['why'] == ''
+
+
+def test_confirm_edge_tolerance():
+    assert cs.confirm('verde', 79.0, S, S, check_size=False, edge_near=0.0315)[0]
+    ok, why, seen = cs.confirm('verde', 79.0, S, S, check_size=False, edge_near=0.026)
+    assert not ok and 'arista' in why and seen == 'verde'
+
+
+def test_edge_estimate_synthetic():
+    """La arista estimada de un cubo de 26 mm visto con el modelo de 30 mm sale ~26 mm."""
+    import numpy as np
+    pytest.importorskip('cv2')
+    from lite6_handeye import piece_detector as det
+    K = np.array([[900.0, 0, 640], [0, 900.0, 360], [0, 0, 1]])
+    D = np.zeros(5)
+    T = np.eye(4)
+    T[:3, :3] = np.diag([1.0, -1.0, -1.0])
+    T[:3, 3] = [0.25, 0.20, 0.20]                 # cámara 20 cm sobre la mesa, algo corrida
+    for edge in (0.026, 0.030, 0.034):
+        pose = (0.27, 0.21, 0.3)
+        sil = det.cube_silhouette(pose, edge, T, K, D, 0.0)
+        est = det.edge_estimate(sil, pose, S, T, K, D, 0.0, S)
+        assert abs(est - edge) < 0.0015, (edge, est)

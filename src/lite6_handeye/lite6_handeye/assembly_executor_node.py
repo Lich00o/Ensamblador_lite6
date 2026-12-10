@@ -80,6 +80,9 @@ class AssemblyExecutorNode(Node):
         d('joint_vel', 0.3)
         d('lin_speed', 0.02)
         d('dry_run', False)
+        d('edge_tol_mm', 3.0)                 # de cerca: arista estimada a ≤ esto de la nominal (0 = no se revisa)
+        d('verify_place', True)               # tras cada colocación mira desde arriba y mide el error
+        d('verify_view_m', 0.25)              # altura de la cámara sobre la mesa para esa verificación
         d('start_step', 1)                    # retomar desde esta pieza (1 = todas); las anteriores ya están
         d('survey_only', False)                # solo vista aérea + inventario, sin agarrar nada
         # Vista aérea inicial (inventario de cubos de la mesa)
@@ -283,6 +286,38 @@ class AssemblyExecutorNode(Node):
         cv2.imwrite('/tmp/assembly_look.jpg', dbg)   # última vista analizada (depuración)
         return found, hues
 
+    def verify_piece(self, st, want, K, Dd, floor):
+        """Mira la pieza recién colocada desde arriba y mide su error respecto del destino del USD."""
+        h = float(self.P('verify_view_m'))
+        yaw = float(np.arctan2(st.target_xy[1], st.target_xy[0]))
+        T_eef = det.observe_eef_pose(st.target_xy, h, self.X, self.table_z, yaw)
+        q_v, ok = pp.lite6_ik_6dof(T_eef, self.q())
+        if not ok or not pp.within_limits(q_v):
+            self.log(f'  verificación {st.name}: sin IK para mirar el destino')
+            return None
+        self.move_joint(q_v, floor)
+        time.sleep(0.8)
+        bgr = self.grab_bgr()
+        T = pp.lite6_fk(self.q()) @ self.X
+        base_z = st.target_top_z - self.size          # sobre qué se apoya (mesa o cubos de abajo)
+        hue = cs.HUE_CENTERS.get(want) if want else None
+        found = det.detect_cubes_diff(
+            bgr, None, T, K, Dd, st.target_xy, [0.07, 0.07], self.size, base_z,
+            max_residual_px=float(self.P('max_residual_px')) * 2.0,
+            min_sat=int(self.P('wide_min_saturation')), fit_height=False, hue=hue,
+        )
+        if not found:
+            self.log(f'  verificación {st.name}: no veo la pieza en su destino')
+            return None
+        f = min(found, key=lambda d: np.hypot(d['x'] - st.target_xy[0], d['y'] - st.target_xy[1]))
+        dx, dy = 1000 * (f['x'] - st.target_xy[0]), 1000 * (f['y'] - st.target_xy[1])
+        dyaw = np.degrees((f['yaw'] - st.piece_yaw + np.pi / 4) % (np.pi / 2) - np.pi / 4)
+        err = {'pieza': st.name, 'dx_mm': dx, 'dy_mm': dy, 'err_mm': float(np.hypot(dx, dy)),
+               'giro_deg': float(dyaw), 'residuo_px': f['residual_px']}
+        self.log(f'  verificación {st.name}: error {err["err_mm"]:.1f} mm (dx {dx:+.1f}, dy {dy:+.1f}), '
+                 f'giro {dyaw:+.1f}°, residuo {f["residual_px"]:.1f} px')
+        return err
+
     def survey(self, K, Dd, steps, floor):
         """Inventario de cubos: vista aérea; si no ve ninguno, la vista de la zona recogida."""
         reach = float(self.P('reach_m'))
@@ -310,19 +345,22 @@ class AssemblyExecutorNode(Node):
             if inv is None or attempt == 1:
                 inv = self.survey(K, Dd, steps, floor)
             while True:
-                c = cs.pick_candidate(inv, want, self.zone_c)
+                c = cs.pick_candidate(inv, want, self.zone_c, self.size)
                 if c is None:
                     break
                 how = 'identificado desde arriba' if c['confident'] else 'color dudoso, confirmo de cerca'
                 self.log(f'{st.name} ({want or "cualquier color"}): voy a ({1000 * c["x"]:.0f}, '
-                         f'{1000 * c["y"]:.0f}) mm, {how}')
+                         f'{1000 * c["y"]:.0f}) mm, {how}' + (f'; {c["why"]}' if c.get('why') else ''))
                 f = self.measure_height(c['x'], c['y'], K, Dd, floor)
                 if f is None:
                     c['bad'] = True
                     self.log('  de cerca no lo veo: descartado')
                     continue
                 check = bool(self.P('confirm_height'))
-                ok, why, seen = cs.confirm(want, f['hue'], f['height'], self.size, check_size=check)
+                etol = float(self.P('edge_tol_mm')) / 1000.0
+                ok, why, seen = cs.confirm(want, f['hue'], f['height'], self.size, check_size=check,
+                                           edge_near=f.get('edge_m') if etol > 0 else None,
+                                           edge_tol=etol if etol > 0 else 0.003)
                 self.log(f'  confirmación: {why}')
                 if not ok:
                     cs.mark_rejected(c, seen, want)
@@ -376,6 +414,12 @@ class AssemblyExecutorNode(Node):
         if self.q_survey is not None:
             self.log(f'vista aérea: cámara a {1000 * self.survey_h:.0f} mm sobre ({1000 * self.survey_c[0]:.0f}, '
                      f'{1000 * self.survey_c[1]:.0f}) mm, área {self.P("survey_search_m")} m (IK OK)')
+        if self.P('verify_place'):
+            for st in steps:
+                yaw = float(np.arctan2(st.target_xy[1], st.target_xy[0]))
+                T_v = det.observe_eef_pose(st.target_xy, float(self.P('verify_view_m')), self.X, self.table_z, yaw)
+                q_v, ok = pp.lite6_ik_6dof(T_v, self.q_view)
+                self.log(f'  verificación {st.name}: ' + ('IK OK' if ok and pp.within_limits(q_v) else 'SIN IK (se omitirá)'))
         if self.P('dry_run'):
             self.log('dry_run activo: plan e IK verificados sin mover el robot')
             return
@@ -387,6 +431,7 @@ class AssemblyExecutorNode(Node):
         clear = float(self.P('clearance_m'))
         max_placed_z = self.table_z
         inv = None
+        errors = []
 
         if self.P('survey_only'):
             floor = self.table_z + self.size + 0.03
@@ -439,9 +484,20 @@ class AssemblyExecutorNode(Node):
             time.sleep(0.3)
             self.line_td(st.place_xyz, st.retreat_xyz, place_tool_yaw)
             max_placed_z = max(max_placed_z, st.target_top_z)
+            if self.P('verify_place'):
+                e = self.verify_piece(st, cs.want_color(st.name, st.color, self.piece_colors), K, Dd,
+                                      max_placed_z + 0.03)
+                if e:
+                    errors.append(e)
 
         self.move_joint(self.q_view, max_placed_z + 0.03)
         self.log(f'ensamble completado ({len(steps)}/{len(steps)} piezas)')
+        if errors:
+            worst = max(e['err_mm'] for e in errors)
+            mean = float(np.mean([e['err_mm'] for e in errors]))
+            self.log(f'error de colocación: medio {mean:.1f} mm, máximo {worst:.1f} mm '
+                     f'({"cumple" if worst <= 3.0 else "NO cumple"} la meta de 3 mm) | '
+                     + '; '.join(f'{e["pieza"]} {e["err_mm"]:.1f} mm {e["giro_deg"]:+.1f}°' for e in errors))
 
 
 def main():

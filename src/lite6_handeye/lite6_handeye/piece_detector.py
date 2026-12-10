@@ -211,6 +211,21 @@ def detect_cubes_diff(bgr, ref_bgr, T_base_opt, K, D, zone_center, zone_size, si
     for c in cnts:
         pose, res = fit_cube(c, size, T_base_opt, K, D, table_z, fit_height)
         if res <= max_residual_px:
+            h = float(pose[3]) if fit_height else float(size)
             out.append({'x': float(pose[0]), 'y': float(pose[1]), 'yaw': float(pose[2]), 'residual_px': res,
-                        'height': float(pose[3]) if fit_height else float(size)})
+                        'height': h,
+                        'edge_m': edge_estimate(c, pose[:3], size, T_base_opt, K, D, table_z, h)})
     return sorted(out, key=lambda d: (round(d['x'], 2), d['y']))
+
+
+def edge_estimate(contour, pose, size, T_base_opt, K, D, table_z=0.0, height=None):
+    """Arista aproximada del cubo observado: la silueta de un cubo escala con el cuadrado de su arista, así
+    que arista ≈ size * sqrt(área observada / área del modelo de arista `size` en la misma pose). Sirve para
+    elegir, entre cubos del mismo color, el más parecido a la medida nominal (no es una medición métrica
+    fina: la perspectiva y los bordes redondeados la sesgan igual para todos)."""
+    sil = cube_silhouette(pose, size, T_base_opt, K, D, table_z, height)
+    a_model = float(cv2.contourArea(sil.astype(np.float32)))
+    a_obs = float(cv2.contourArea(np.asarray(contour, np.float32)))
+    if a_model <= 0:
+        return float(size)
+    return float(size * np.sqrt(a_obs / a_model))

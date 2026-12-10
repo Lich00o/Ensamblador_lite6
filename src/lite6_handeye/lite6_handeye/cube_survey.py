@@ -110,6 +110,7 @@ def build_inventory(found: list[dict], hues: list[float | None], size: float, re
         inv.append({
             'x': float(f['x']), 'y': float(f['y']), 'yaw': float(f['yaw']),
             'height': float(f.get('height', size)), 'residual_px': float(f['residual_px']),
+            'edge_m': float(f.get('edge_m', size)),
             'hue': hue, 'color': name if confident else None, 'color_guess': name,
             'confident': bool(confident),
             'layers': max(1, int(round(float(f.get('height', size)) / size))),
@@ -119,31 +120,71 @@ def build_inventory(found: list[dict], hues: list[float | None], size: float, re
     return inv
 
 
-def pick_candidate(inv: list[dict], want: str | None, zone_c) -> dict | None:
+# Pesos del puntaje para elegir entre varios cubos posibles (menor = mejor). Unidades: "puntos".
+W_SIZE_PER_MM = 1.0       # cada mm de diferencia entre la arista estimada y la nominal
+W_RESIDUAL_PER_PX = 0.5   # cada px de residuo de silueta (cubo inclinado, montado o deformado)
+W_CROWDED = 3.0           # vecino a menos de CROWD_GAP_M (se segmenta peor y se agarra peor)
+W_DIST_PER_CM = 0.2       # cada cm desde el centro de recogida (desempata por trayecto)
+CROWD_GAP_M = 0.015
+
+
+def score(c: dict, inv: list[dict], size: float, zone_c) -> tuple[float, dict]:
+    """Puntaje de un candidato (menor = mejor) y su detalle, para elegir entre cubos del mismo color.
+
+    Criterios, de mayor a menor peso: arista más parecida a la nominal, silueta que calza mejor (cubo bien
+    apoyado), separado de los vecinos y más cerca de la zona de recogida."""
+    size_mm = abs(c.get('edge_m', size) - size) * 1000.0
+    gaps = [np.hypot(c['x'] - o['x'], c['y'] - o['y']) - size for o in inv if o is not c]
+    crowded = bool(gaps) and min(gaps) < CROWD_GAP_M
+    dist_cm = np.hypot(c['x'] - zone_c[0], c['y'] - zone_c[1]) * 100.0
+    parts = {
+        'arista_mm': round(size_mm, 1),
+        'residuo_px': round(c['residual_px'], 1),
+        'vecino_cerca': crowded,
+        'dist_cm': round(float(dist_cm), 1),
+    }
+    total = (W_SIZE_PER_MM * size_mm + W_RESIDUAL_PER_PX * c['residual_px']
+             + (W_CROWDED if crowded else 0.0) + W_DIST_PER_CM * dist_cm)
+    return float(total), parts
+
+
+def pick_candidate(inv: list[dict], want: str | None, zone_c, size: float = 0.030) -> dict | None:
     """Siguiente cubo a visitar para una pieza de color `want` (None = cualquiera).
 
-    Orden: (1) identificados desde arriba con el color pedido; (2) de color dudoso (se confirma de
-    cerca); dentro de cada grupo, el más cercano al centro de recogida."""
+    Grupos en orden: (1) identificados desde arriba con el color pedido; (2) de color dudoso (se confirma
+    de cerca). Dentro de un grupo, si hay varios (p. ej. dos cubos verdes) gana el de menor `score`.
+    El elegido lleva `c['why']` con el detalle del puntaje y cuántos competían."""
     pool = [c for c in inv if c['reachable'] and not c['bad']]
 
-    def near(cs):
-        return min(cs, key=lambda c: np.hypot(c['x'] - zone_c[0], c['y'] - zone_c[1])) if cs else None
+    def best(cs):
+        if not cs:
+            return None
+        ranked = sorted(((score(c, inv, size, zone_c), c) for c in cs), key=lambda t: t[0][0])
+        (tot, parts), c = ranked[0]
+        c['why'] = f'mejor de {len(cs)}: puntaje {tot:.1f} {parts}' if len(cs) > 1 else ''
+        return c
 
     if want is None:
-        return near([c for c in pool if c['confident']]) or near(pool)
-    return near([c for c in pool if c['confident'] and c['color'] == want]) or \
-        near([c for c in pool if not c['confident']])
+        return best([c for c in pool if c['confident']]) or best(pool)
+    return best([c for c in pool if c['confident'] and c['color'] == want]) or \
+        best([c for c in pool if not c['confident']])
 
 
 def confirm(want: str | None, hue_near: float | None, height_near: float, size: float,
-            size_tol: float = 0.25, check_size: bool = True) -> tuple[bool, str, str | None]:
+            size_tol: float = 0.25, check_size: bool = True, edge_near: float | None = None,
+            edge_tol: float = 0.003) -> tuple[bool, str, str | None]:
     """Confirmación de cerca. Devuelve (ok, motivo, color visto).
 
     Tamaño (si check_size): el alto medido debe ser múltiplo de la arista (±size_tol aristas), o es otra
     pieza. Con solo RGB el alto de cerca no es confiable (desde arriba casi no se ven los costados): en
     ese caso check_size=False y el alto solo se informa.
+    Arista (si edge_near): la estimada de cerca debe estar a ≤ edge_tol de la nominal (otro cubo de
+    otra medida, aunque sea del mismo color).
     Color: el tono de cerca debe corresponder al color pedido."""
     seen, _ = hue_to_color(hue_near)
+    if edge_near is not None and abs(edge_near - size) > edge_tol:
+        return False, (f'arista {1000 * edge_near:.1f} mm, nominal {1000 * size:.0f} mm '
+                       f'(tolerancia {1000 * edge_tol:.0f} mm)'), seen
     k = height_near / size
     if check_size and (k < 0.5 or abs(k - round(k)) > size_tol):
         return False, f'tamaño no coincide (alto {1000 * height_near:.1f} mm, arista {1000 * size:.0f} mm)', seen
@@ -153,7 +194,8 @@ def confirm(want: str | None, hue_near: float | None, height_near: float, size: 
         if seen != want:
             return False, f'es {seen}, se pedía {want}', seen
     alto = f'{int(round(k))} cubo(s) de alto' if check_size else f'alto medido {1000 * height_near:.1f} mm (no se usa)'
-    return True, f'{seen or "sin color"}, {alto}', seen
+    arista = f', arista {1000 * edge_near:.1f} mm' if edge_near is not None else ''
+    return True, f'{seen or "sin color"}, {alto}{arista}', seen
 
 
 def mark_rejected(item: dict, seen_color: str | None, want: str | None = None, max_visits: int = 2) -> None:
@@ -178,5 +220,6 @@ def summary(inv: list[dict]) -> str:
     for c in inv:
         col = c['color'] or f'{c["color_guess"] or "?"}?'
         flag = '' if c['reachable'] else ' (fuera de alcance)'
-        parts.append(f'{col} ({1000 * c["x"]:.0f}, {1000 * c["y"]:.0f}) mm x{c["layers"]}{flag}')
+        parts.append(f'{col} ({1000 * c["x"]:.0f}, {1000 * c["y"]:.0f}) mm a{1000 * c.get("edge_m", 0):.0f}'
+                     f' x{c["layers"]}{flag}')
     return '; '.join(parts)
