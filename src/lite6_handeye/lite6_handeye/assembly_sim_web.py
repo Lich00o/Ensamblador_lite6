@@ -333,8 +333,15 @@ function draw() {
   (fr.inventory || []).forEach(c => {
     const s = 0.03, col = COLOR_RGB[c.color] || [0.6, 0.6, 0.6];
     const out = c.bad ? '#ef4444' : (c.confident ? 'rgba(226,232,240,0.7)' : 'rgba(250,204,21,0.9)');
-    polys = polys.concat(boxFaces([c.x, c.y, tz + s / 2], [s, s, s], col, c.confident ? 0.55 : 0.3, out));
+    const fade = c.age_s != null && c.age_s > 20 ? 0.5 : 1;   // visto hace rato (fuera de la vista actual)
+    polys = polys.concat(boxFaces([c.x, c.y, tz + s / 2], [s, s, s], col, (c.confident ? 0.75 : 0.35) * fade, out));
   });
+  // huella de la cámara en la mesa (lo que se está viendo ahora)
+  if (fr.footprint) {
+    const F = fr.footprint;
+    for (let i = 0; i < F.length; i++)
+      drawLine3D([F[i][0], F[i][1], tz], [F[(i + 1) % F.length][0], F[(i + 1) % F.length][1], tz], 'rgba(167,139,250,0.7)', 1.2, [3, 3]);
+  }
   polys.sort((a, b) => b.depth - a.depth);
   for (const poly of polys) {
     ctx.beginPath();
@@ -515,7 +522,8 @@ async function pollLive() {
     const info = document.getElementById('liveInfo');
     if (!d.links) { info.textContent = 'sin /ufactory/joint_states'; info.style.color = '#ef4444'; return; }
     info.style.color = d.js_age < 1 ? '#22c55e' : '#f59e0b';
-    info.textContent = `joints ${d.js_age.toFixed(1)} s · ejecutor ${tw.running ? 'EN CURSO' : (d.twin_age == null ? 'sin datos' : 'detenido')}`;
+    info.textContent = `joints ${d.js_age.toFixed(1)} s · ejecutor ${tw.running ? 'EN CURSO' : (d.twin_age == null ? 'sin datos' : 'detenido')}`
+      + (d.cam ? ` · cámara: ${d.cam.status}${d.cam.age_s != null ? ` (mapa hace ${d.cam.age_s} s)` : ''}` : '');
     if (!sim) return;
     const tz = sim.table_z || 0, P = tw.parts || {};
     const parts = sim.parts.map((pm, i) => {
@@ -529,11 +537,19 @@ async function pollLive() {
     });
     // el inventario no se refresca al tomar un cubo: ocultar los que ya se tomaron
     const taken = Object.values(P).filter(t => t.pick_xy && t.status !== 'pendiente').map(t => t.pick_xy);
-    const inventory = (tw.inventory || []).filter(c => !taken.some(p => Math.hypot(p[0] - c.x, p[1] - c.y) < 0.02));
+    // cubos en la mesa: mapa en vivo de la cámara si existe; si no, el inventario del último survey
+    const placedXY = parts.filter(p => p.center && p.status === 'colocado').map(p => p.center);
+    const camCubes = (d.cam && d.cam.cubes) || [];
+    const src = camCubes.length || (d.cam && d.cam.age_s != null)
+      ? camCubes.map(c => ({ ...c, confident: !!c.color, bad: false, live: true }))
+      : (tw.inventory || []);
+    const inventory = src.filter(c => !taken.some(p => Math.hypot(p[0] - c.x, p[1] - c.y) < 0.02) &&
+                                      !placedXY.some(p => Math.hypot(p[0] - c.x, p[1] - c.y) < 0.02) &&
+                                      !(tw.carried && d.tcp && Math.hypot(d.tcp[0] - c.x, d.tcp[1] - c.y) < 0.03));
     const ai = sim.parts.findIndex(pm => pm.name === tw.active);
     sim.frames = [{ q_deg: d.q_deg, links: d.links, tcp: d.tcp, vacuum: !!tw.vacuum,
       active_idx: ai >= 0 ? ai : null, active_name: tw.active, phase: tw.phase || '—',
-      parts, inventory, target: tw.target }];
+      parts, inventory, target: tw.target, footprint: d.cam && d.cam.footprint }];
     fIdx = 0;
     updateUI();
     document.getElementById('liveLog').textContent = (tw.log || []).slice().reverse().join('\n');
@@ -587,13 +603,14 @@ class LiveBridge:
 
     JOINTS = [f'joint{i}' for i in range(1, 7)]
 
-    def __init__(self, js_topic: str, twin_topic: str):
+    def __init__(self, js_topic: str, twin_topic: str, data_dir: str | None = None,
+                 image_topic: str = '/camera/color/image_raw', info_topic: str = '/camera/color/camera_info'):
         import threading
         import time
 
         import rclpy
         from rclpy.qos import DurabilityPolicy, QoSProfile
-        from sensor_msgs.msg import JointState
+        from sensor_msgs.msg import CameraInfo, Image, JointState
         from std_msgs.msg import String
 
         self._time = time.time
@@ -607,7 +624,35 @@ class LiveBridge:
         self.node.create_subscription(JointState, js_topic, self._on_js, 20)
         self.node.create_subscription(String, twin_topic, self._on_twin,
                                       QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        # Cámara -> mapa de cubos en vivo (si hay calibración mano-ojo)
+        self.watch = None
+        calib = os.path.join(data_dir or '', 'lite6_zed_calib.yaml')
+        if data_dir and os.path.exists(calib):
+            from lite6_handeye import calib_io
+            from lite6_handeye.cube_watch import CubeWatcher
+            X = calib_io.tf_dict_to_T(calib_io.load_result(calib)['eef_to_optical'])
+            self.watch = CubeWatcher(X)
+            self.node.create_subscription(Image, image_topic, lambda m: setattr(self.watch, 'img', m), 1)
+            self.node.create_subscription(CameraInfo, info_topic, lambda m: setattr(self.watch, 'info', m), 1)
+            threading.Thread(target=self._watch_loop, daemon=True).start()
+        else:
+            print(f'gemelo: sin {calib}, no se actualizan los cubos con la cámara')
         threading.Thread(target=rclpy.spin, args=(self.node,), daemon=True).start()
+
+    def _watch_loop(self):
+        import time
+        while True:
+            try:
+                with self.lock:
+                    tw, q = self.twin, self.q
+                carry = None
+                if tw.get('vacuum') and q is not None:
+                    from lite6_handeye.assembly_sim import lite6_link_points
+                    carry = lite6_link_points(q)[-1][:2]
+                self.watch.step(self._time(), carrying_xy=carry)
+            except Exception as e:  # noqa: BLE001
+                self.watch.status = f'error: {e!r}'[:200]
+            time.sleep(0.6)
 
     def _on_js(self, m):
         pos = dict(zip(m.name, m.position))
@@ -615,6 +660,8 @@ class LiveBridge:
             with self.lock:
                 self.q = [pos[j] for j in self.JOINTS]
                 self.t_js = self._time()
+            if self.watch is not None:
+                self.watch.on_q(self.t_js, self.q)
 
     def _on_twin(self, m):
         try:
@@ -631,7 +678,8 @@ class LiveBridge:
         with self.lock:
             q, t_js, twin, t_tw = self.q, self.t_js, self.twin, self.t_twin
         now = self._time()
-        out = {'twin': twin, 'twin_age': None if t_tw is None else now - t_tw}
+        out = {'twin': twin, 'twin_age': None if t_tw is None else now - t_tw,
+               'cam': self.watch.snapshot(now) if self.watch is not None else None}
         if q is not None:
             pts = lite6_link_points(q, tcp_offset=tcp_offset)
             out.update(q_deg=[round(math.degrees(a), 1) for a in q], links=pts, tcp=pts[-1], js_age=now - t_js)
@@ -691,8 +739,11 @@ def main():
                     help='Gemelo digital: sincroniza con el robot real vía ROS 2 (joint_states + ejecutor)')
     ap.add_argument('--js-topic', default='/ufactory/joint_states')
     ap.add_argument('--twin-topic', default='/assembly_executor/twin')
+    ap.add_argument('--data-dir', default='/home/ubuntu/.ros/lite6_handeye/',
+                    help='Carpeta con lite6_zed_calib.yaml (cubos en vivo desde la cámara)')
     args = ap.parse_args()
-    live = LiveBridge(args.js_topic, args.twin_topic) if args.live else None
+    ap_data = args.data_dir
+    live = LiveBridge(args.js_topic, args.twin_topic, ap_data) if args.live else None
 
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
     srv = ThreadingHTTPServer((args.host, args.port), make_handler(repo_root, args.usd, live))
