@@ -286,6 +286,24 @@ class AssemblyExecutorNode(Node):
         cv2.imwrite('/tmp/assembly_look.jpg', dbg)   # última vista analizada (depuración)
         return found, hues
 
+    def check_assembly_zone_free(self, steps, K, Dd, floor):
+        """Antes de empezar: mira la zona de ensamble y aborta si ya hay cubos (p. ej. el ensamble anterior)."""
+        txy = np.array([s.target_xy for s in steps])
+        c = txy.mean(axis=0)
+        span = float(np.max(np.ptp(txy, axis=0))) + self.size + 0.06
+        yaw = float(np.arctan2(c[1], c[0]))
+        T_eef = det.observe_eef_pose(c, float(self.P('verify_view_m')), self.X, self.table_z, yaw)
+        q_v, ok = pp.lite6_ik_6dof(T_eef, self.q())
+        if not ok or not pp.within_limits(q_v):
+            self.log('zona de ensamble: sin IK para mirarla, no se revisa')
+            return
+        found, _ = self.look(q_v, floor, K, Dd, None, c, [span, span],
+                             int(self.P('wide_min_saturation')), float(self.P('max_residual_px')) * 2.0)
+        if found:
+            raise Abort(f'zona de ensamble ocupada: {len(found)} cubo(s) en ' + ', '.join(
+                f'({1000 * f["x"]:.0f}, {1000 * f["y"]:.0f}) mm' for f in found) + ' -> despejarla y reintentar')
+        self.log(f'zona de ensamble libre ({1000 * span:.0f} mm alrededor de ({1000 * c[0]:.0f}, {1000 * c[1]:.0f}) mm)')
+
     def verify_piece(self, st, want, K, Dd, floor):
         """Mira la pieza recién colocada desde arriba y mide su error respecto del destino del USD."""
         h = float(self.P('verify_view_m'))
@@ -448,6 +466,8 @@ class AssemblyExecutorNode(Node):
             return
 
         start = int(self.P('start_step'))
+        if start == 1:
+            self.check_assembly_zone_free(steps, K, Dd, self.table_z + self.size + 0.03)
         if start > 1:
             done = steps[:start - 1]
             max_placed_z = max([max_placed_z] + [s.target_top_z for s in done])
