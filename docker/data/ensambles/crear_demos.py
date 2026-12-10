@@ -2,13 +2,12 @@
 """Tres ensambles de demostración con los cubos reales impresos (30 mm, holgura 1.5 mm entre caras).
 
 Los colores van en el displayColor de cada cubo, así el ejecutor sabe qué cubo buscar sin piece_colors.
-Cubos disponibles: verde x3, rojo, celeste, amarillo.
+Cubos disponibles: impresos 3D de 30 mm, uno rojo, uno verde y uno amarillo.
 
     python3 crear_demos.py [carpeta]
-      demo1_piramide.usda  verde + rojo en el suelo, celeste encima sobre la junta (puente)
+      demo1_piramide.usda  verde + rojo en el suelo, amarillo encima sobre la junta (puente)
       demo2_torre.usda     rojo / verde / amarillo apilados (3 niveles)
       demo3_esquina.usda   L en el suelo: verde en la esquina, rojo a un lado, amarillo al otro
-      demo4_piramide_impresa.usda  verde + rojo en el suelo, amarillo encima (cubos impresos 3D)
 """
 import os
 import sys
@@ -56,8 +55,8 @@ d = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.abspath(__file
 print(ensamble(f'{d}/demo1_piramide.usda', {
     'base_verde': ('verde', (-P / 2, 0, H)),
     'base_rojo': ('rojo', (P / 2, 0, H)),
-    'cima_celeste': ('celeste', (0, 0, H + L)),
-}, [('base_verde', 'cima_celeste'), ('base_rojo', 'cima_celeste')]))
+    'cima_amarillo': ('amarillo', (0, 0, H + L)),
+}, [('base_verde', 'cima_amarillo'), ('base_rojo', 'cima_amarillo')]))
 print(ensamble(f'{d}/demo2_torre.usda', {
     'n1_rojo': ('rojo', (0, 0, H)),
     'n2_verde': ('verde', (0, 0, H + L)),
@@ -68,8 +67,3 @@ print(ensamble(f'{d}/demo3_esquina.usda', {
     'brazo_x_rojo': ('rojo', (P, 0, H)),
     'brazo_y_amarillo': ('amarillo', (0, P, H)),
 }, [('esquina_verde', 'brazo_x_rojo'), ('esquina_verde', 'brazo_y_amarillo')]))   # uniones de costado
-print(ensamble(f'{d}/demo4_piramide_impresa.usda', {     # cubos impresos 3D de 30 mm (sin deformación)
-    'base_verde': ('verde', (-P / 2, 0, H)),
-    'base_rojo': ('rojo', (P / 2, 0, H)),
-    'cima_amarillo': ('amarillo', (0, 0, H + L)),
-}, [('base_verde', 'cima_amarillo'), ('base_rojo', 'cima_amarillo')]))
