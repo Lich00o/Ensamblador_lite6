@@ -161,6 +161,9 @@ class AssemblyExecutorNode(Node):
                      'errors': [], 'log': []}
         self.busy = False
         self.create_service(Trigger, '~/assemble', self._on_assemble, callback_group=cb)
+        self.stop_req = False
+        self.goal_handle = None
+        self.create_service(Trigger, '~/stop', self._on_stop, callback_group=cb)
         self.log('listo: llamar ~/assemble')
 
     def log(self, s: str):
@@ -209,6 +212,8 @@ class AssemblyExecutorNode(Node):
         return fut.result()
 
     def vacuum(self, on: bool):
+        if on:
+            self.check_stop()
         if not self.vac.wait_for_service(timeout_sec=3.0):
             raise Abort('sin servicio /ufactory/set_vacuum_gripper')
         # wait=False como real_pick_test: con wait=True el driver consulta el módulo por el bus de la
@@ -221,6 +226,7 @@ class AssemblyExecutorNode(Node):
             raise Abort(f'vacío falló (ret={r.ret})')
 
     def run_traj(self, qs, times):
+        self.check_stop()
         if not self.ac.wait_for_server(timeout_sec=5.0):
             raise Abort('sin acción del controlador de trayectoria')
         g = FollowJointTrajectory.Goal()
@@ -232,8 +238,13 @@ class AssemblyExecutorNode(Node):
         gh = self.wait(self.ac.send_goal_async(g), timeout=10.0)
         if not gh.accepted:
             raise Abort('trayectoria rechazada por el controlador')
-        r = self.wait(gh.get_result_async(), timeout=times[-1] + 15.0)
+        self.goal_handle = gh
+        try:
+            r = self.wait(gh.get_result_async(), timeout=times[-1] + 15.0)
+        finally:
+            self.goal_handle = None
         time.sleep(0.3)
+        self.check_stop()
         if r.result.error_code != 0:
             raise Abort(f'movimiento falló: {r.result.error_string}')
 
@@ -448,7 +459,26 @@ class AssemblyExecutorNode(Node):
         res.success, res.message = True, 'ensamble iniciado (ver ~/state)'
         return res
 
+    def _on_stop(self, req, res):
+        """Detiene el ensamble: cancela el movimiento en curso y aborta antes del siguiente paso.
+        La ventosa queda como está (si lleva un cubo, no lo suelta en el aire)."""
+        if not self.busy:
+            res.success, res.message = False, 'no hay ensamble en curso'
+            return res
+        self.stop_req = True
+        gh = self.goal_handle
+        if gh is not None:
+            gh.cancel_goal_async()
+        res.success, res.message = True, 'deteniendo'
+        self.log('DETENER pedido: cancelo el movimiento')
+        return res
+
+    def check_stop(self):
+        if self.stop_req:
+            raise Abort('detenido por el usuario')
+
     def _run_assembly(self):
+        self.stop_req = False
         self.twin.update(running=True, active=None, carried=None, vacuum=False, parts={}, errors=[], target=None)
         try:
             self._sequence()

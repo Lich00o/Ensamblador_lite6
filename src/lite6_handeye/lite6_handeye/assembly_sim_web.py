@@ -200,6 +200,19 @@ HTML = r"""<!doctype html>
       <h2>Articulaciones Lite 6 (°)</h2>
       <div id="jointsGrid" class="joints"></div>
     </div>
+    <div class="card" id="ctrlCard" style="display:none">
+      <h2>Robot real · armado</h2>
+      <label style="font-size:12px;display:block;margin-bottom:6px">Configuración
+        <select id="runSel" style="width:100%"></select>
+      </label>
+      <div style="display:flex;gap:8px">
+        <button id="btnRun" class="primary" style="flex:1">▶ Iniciar armado</button>
+        <button id="btnStop" style="flex:1;background:#7f1d1d;border-color:#dc2626;color:#fff">■ Detener</button>
+      </div>
+      <div id="runMsg" style="font-size:12px;margin-top:6px;color:var(--muted)">
+        Elegí una configuración: se ve su plan en la vista. Antes de iniciar: zona de ensamble vacía,
+        cubos de los colores pedidos sobre la mesa y nadie dentro del área del robot.</div>
+    </div>
     <div class="card" id="liveCard" style="display:none">
       <h2>Robot real · registro</h2>
       <div id="errSummary" style="font-size:12px;margin-bottom:6px"></div>
@@ -510,7 +523,11 @@ const COLOR_RGB = window.COLOR_RGB = { rojo: [0.86, 0.15, 0.15], naranja: [0.96,
   morado: [0.55, 0.25, 0.8], rosa: [0.95, 0.4, 0.65] };
 let live = false, liveTimer = null, liveKey = '', liveBusy = false;
 
+let runSelUsd = null;
 async function ensureLiveSim(tw) {
+  // en curso: el ensamble del ejecutor; detenido: el elegido en "Robot real · armado"
+  const usd = tw.running || !runSelUsd ? tw.usd : runSelUsd;
+  tw = { ...tw, usd };
   const key = `${tw.usd}|${tw.origin_xy}|${tw.origin_yaw_deg}`;
   if (!tw.usd || key === liveKey) return;
   liveKey = key;
@@ -559,6 +576,10 @@ async function pollLive() {
                                       !placedXY.some(p => Math.hypot(p[0] - c.x, p[1] - c.y) < 0.02) &&
                                       !(tw.carried && d.tcp && Math.hypot(d.tcp[0] - c.x, d.tcp[1] - c.y) < 0.03));
     const ai = sim.parts.findIndex(pm => pm.name === tw.active);
+    document.getElementById('btnRun').disabled = !!tw.running;
+    document.getElementById('btnStop').disabled = !tw.running;
+    document.getElementById('runSel').disabled = !!tw.running;
+    if (!tw.running) Object.keys(P).forEach(k => { if (!sim.parts.some(pm => pm.name === k)) delete P[k]; });
     sim.frames = [{ q_deg: d.q_deg, links: d.links, tcp: d.tcp, vacuum: !!tw.vacuum,
       active_idx: ai >= 0 ? ai : null, active_name: tw.active, phase: tw.phase || '—',
       parts, inventory, target: tw.target, footprint: d.cam && d.cam.footprint }];
@@ -581,12 +602,45 @@ function setLive(on) {
   b.textContent = on ? '■ Detener vivo' : '● En vivo';
   document.querySelector('.timeline').style.display = on ? 'none' : '';
   document.getElementById('liveCard').style.display = on ? '' : 'none';
+  document.getElementById('ctrlCard').style.display = on ? '' : 'none';
   playing = false;
   clearInterval(liveTimer);
   if (on) { liveKey = ''; liveTimer = setInterval(pollLive, 120); pollLive(); }
   else { document.getElementById('liveInfo').textContent = ''; loadSim(); }
 }
 document.getElementById('btnLive').onclick = () => setLive(!live);
+
+async function fillRunSel() {
+  const items = await (await fetch('/api/list')).json();
+  const demos = items.filter(it => /demo\d/.test(it.label));
+  const rest = items.filter(it => !/demo\d/.test(it.label) && /ensambles/.test(it.path));
+  const sel = document.getElementById('runSel');
+  const name = it => it.label.split('/').pop().replace('.usda', '');
+  sel.innerHTML = demos.map(it => `<option value="${it.path}">★ ${name(it)}</option>`).join('')
+    + rest.map(it => `<option value="${it.path}">${name(it)}</option>`).join('');
+  runSelUsd = sel.value || null;
+  sel.onchange = () => { runSelUsd = sel.value; liveKey = ''; };
+}
+async function post(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+  const d = await r.json();
+  if (!d.ok) throw new Error(d.error || 'error');
+  return d.message;
+}
+document.getElementById('btnRun').onclick = async () => {
+  const sel = document.getElementById('runSel');
+  const name = sel.options[sel.selectedIndex].text;
+  if (!confirm(`Iniciar el armado "${name}" en el robot REAL.\n\n` +
+               '¿Zona de ensamble vacía, cubos sobre la mesa y nadie dentro del área del robot?')) return;
+  const m = document.getElementById('runMsg');
+  try { m.style.color = '#22c55e'; m.textContent = await post('/api/run', { usd: sel.value, piece_colors: '' }); }
+  catch (e) { m.style.color = '#ef4444'; m.textContent = e.message; }
+};
+document.getElementById('btnStop').onclick = async () => {
+  const m = document.getElementById('runMsg');
+  try { m.style.color = '#f59e0b'; m.textContent = await post('/api/stop'); }
+  catch (e) { m.style.color = '#ef4444'; m.textContent = e.message; }
+};
 document.getElementById('usdSel').onchange = loadSim;
 
 (async () => {
@@ -601,7 +655,7 @@ document.getElementById('usdSel').onchange = loadSim;
   requestAnimationFrame(tick);
   try {
     const r2 = await fetch('/api/live');
-    if (r2.ok) { document.getElementById('btnLive').style.display = ''; setLive(true); }
+    if (r2.ok) { document.getElementById('btnLive').style.display = ''; await fillRunSel(); setLive(true); }
   } catch (e) {}
 })();
 </script>
@@ -854,6 +908,51 @@ class LiveBridge:
             except OSError:
                 pass
 
+    def _call(self, client, req, timeout=8.0):
+        import time
+        if not client.wait_for_service(timeout_sec=3.0):
+            raise RuntimeError(f'servicio {client.srv_name} no disponible (¿ejecutor corriendo?)')
+        fut = client.call_async(req)
+        t = time.time()
+        while not fut.done():
+            if time.time() - t > timeout:
+                raise RuntimeError(f'timeout en {client.srv_name}')
+            time.sleep(0.02)
+        return fut.result()
+
+    def start_assembly(self, usd: str, piece_colors: str = '', start_step: int = 1) -> str:
+        from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+        from rcl_interfaces.srv import SetParameters
+        from std_srvs.srv import Trigger
+        if not os.path.isfile(usd):
+            raise RuntimeError(f'no existe {usd}')
+        if self.twin.get('running'):
+            raise RuntimeError('ya hay un ensamble en curso')
+        if not hasattr(self, '_cli_set'):
+            self._cli_set = self.node.create_client(SetParameters, '/assembly_executor/set_parameters')
+            self._cli_run = self.node.create_client(Trigger, '/assembly_executor/assemble')
+            self._cli_stop = self.node.create_client(Trigger, '/assembly_executor/stop')
+        S, I = ParameterType.PARAMETER_STRING, ParameterType.PARAMETER_INTEGER
+        req = SetParameters.Request(parameters=[
+            Parameter(name='usd_path', value=ParameterValue(type=S, string_value=usd)),
+            Parameter(name='piece_colors', value=ParameterValue(type=S, string_value=piece_colors)),
+            Parameter(name='start_step', value=ParameterValue(type=I, integer_value=int(start_step))),
+        ])
+        bad = [r.reason for r in self._call(self._cli_set, req).results if not r.successful]
+        if bad:
+            raise RuntimeError('parámetros rechazados: ' + '; '.join(bad))
+        r = self._call(self._cli_run, Trigger.Request())
+        if not r.success:
+            raise RuntimeError(r.message)
+        return r.message
+
+    def stop_assembly(self) -> str:
+        from std_srvs.srv import Trigger
+        if not hasattr(self, '_cli_stop'):
+            self._cli_stop = self.node.create_client(Trigger, '/assembly_executor/stop')
+        r = self._call(self._cli_stop, Trigger.Request())
+        return r.message
+
     def robot_description(self):
         return self._desc
 
@@ -893,6 +992,25 @@ def make_handler(repo_root: str, default_usd: str | None = None, live: LiveBridg
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def do_POST(self):
+            u = urlparse(self.path)
+            if live is None:
+                return self._send(404, b'{"error": "servidor sin --live"}', 'application/json')
+            try:
+                n = int(self.headers.get('Content-Length') or 0)
+                body = json.loads(self.rfile.read(n) or b'{}')
+                if u.path == '/api/run':
+                    msg = live.start_assembly(str(body.get('usd', '')), str(body.get('piece_colors', '')),
+                                              int(body.get('start_step', 1)))
+                elif u.path == '/api/stop':
+                    msg = live.stop_assembly()
+                else:
+                    return self._send(404, b'{"error": "no existe"}', 'application/json')
+                return self._send(200, json.dumps({'ok': True, 'message': msg}).encode('utf-8'), 'application/json')
+            except Exception as e:  # noqa: BLE001
+                return self._send(400, json.dumps({'ok': False, 'error': str(e)}).encode('utf-8'),
+                                  'application/json')
 
         def do_GET(self):
             u = urlparse(self.path)
