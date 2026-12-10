@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import math
 import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -207,6 +208,20 @@ HTML = r"""<!doctype html>
       <label style="font-size:12px;display:block;margin-bottom:6px">Configuración
         <select id="runSel" style="width:100%"></select>
       </label>
+      <div style="font-size:12px;margin-bottom:6px">Zona de armado (centro y giro)
+        <div style="display:flex;gap:4px;align-items:center;margin-top:3px">
+          X <input id="zx" type="number" step="0.01" style="width:62px"> Y <input id="zy" type="number" step="0.01" style="width:62px">
+          ° <input id="zyaw" type="number" step="5" style="width:48px">
+        </div>
+        <div style="display:flex;gap:4px;margin-top:4px">
+          <button class="zn" data-dx="0.01" data-dy="0" title="+X 1 cm">X+</button>
+          <button class="zn" data-dx="-0.01" data-dy="0" title="-X 1 cm">X−</button>
+          <button class="zn" data-dx="0" data-dy="0.01" title="+Y 1 cm">Y+</button>
+          <button class="zn" data-dx="0" data-dy="-0.01" title="-Y 1 cm">Y−</button>
+          <button id="zReset" title="volver a la del ejecutor" style="flex:1">↺ actual</button>
+        </div>
+        <div id="zoneWarn" style="margin-top:4px"></div>
+      </div>
       <div style="display:flex;gap:8px">
         <button id="btnRun" class="primary" style="flex:1">▶ Iniciar armado</button>
         <button id="btnStop" style="flex:1;background:#7f1d1d;border-color:#dc2626;color:#fff">■ Detener</button>
@@ -548,10 +563,39 @@ const COLOR_RGB = window.COLOR_RGB = { rojo: [0.86, 0.15, 0.15], naranja: [0.96,
 let live = false, liveTimer = null, liveKey = '', liveBusy = false;
 
 let runSelUsd = null;
+// Zona de armado elegida en la web (null = la del ejecutor). Se manda al iniciar armado o detección.
+let runOrigin = null;
+function zoneInputs(o) {
+  document.getElementById('zx').value = o.xy[0].toFixed(3);
+  document.getElementById('zy').value = o.xy[1].toFixed(3);
+  document.getElementById('zyaw').value = Math.round(o.yaw);
+}
+function zoneFromInputs() {
+  runOrigin = { xy: [parseFloat(document.getElementById('zx').value), parseFloat(document.getElementById('zy').value)],
+                yaw: parseFloat(document.getElementById('zyaw').value) || 0 };
+  liveKey = '';
+}
+['zx', 'zy', 'zyaw'].forEach(id => document.getElementById(id).onchange = zoneFromInputs);
+document.querySelectorAll('.zn').forEach(b => b.onclick = () => {
+  zoneFromInputs();
+  runOrigin.xy = [runOrigin.xy[0] + parseFloat(b.dataset.dx), runOrigin.xy[1] + parseFloat(b.dataset.dy)];
+  zoneInputs(runOrigin);
+});
+document.getElementById('zReset').onclick = () => { runOrigin = null; liveKey = ''; };
+// Cubos del mapa que caen en la zona de armado (destinos ± media arista + 4 cm, como el ejecutor)
+function zoneConflicts(inventory) {
+  if (!sim || !sim.parts.length) return [];
+  const T = sim.parts.map(pm => pm.target_center), m = 0.015 + 0.04;
+  const x0 = Math.min(...T.map(t => t[0])) - m, x1 = Math.max(...T.map(t => t[0])) + m;
+  const y0 = Math.min(...T.map(t => t[1])) - m, y1 = Math.max(...T.map(t => t[1])) + m;
+  return inventory.filter(c => c.x >= x0 && c.x <= x1 && c.y >= y0 && c.y <= y1);
+}
 async function ensureLiveSim(tw) {
   // en curso: el ensamble del ejecutor; detenido: el elegido en "Robot real · armado"
   const usd = tw.running || !runSelUsd ? tw.usd : runSelUsd;
   tw = { ...tw, usd };
+  if (!tw.running && runOrigin) tw = { ...tw, origin_xy: runOrigin.xy, origin_yaw_deg: runOrigin.yaw };
+  if (!runOrigin && tw.origin_xy) zoneInputs({ xy: tw.origin_xy, yaw: tw.origin_yaw_deg || 0 });
   const key = `${tw.usd}|${tw.origin_xy}|${tw.origin_yaw_deg}`;
   if (!tw.usd || key === liveKey) return;
   liveKey = key;
@@ -601,6 +645,13 @@ async function pollLive() {
                                       !placedXY.some(p => Math.hypot(p[0] - c.x, p[1] - c.y) < 0.02) &&
                                       !(tw.carried && d.tcp && Math.hypot(d.tcp[0] - c.x, d.tcp[1] - c.y) < 0.03));
     const ai = sim.parts.findIndex(pm => pm.name === tw.active);
+    const clash = tw.running ? [] : zoneConflicts(inventory);
+    document.getElementById('zoneWarn').innerHTML = clash.length
+      ? `<div class="warn">⚠ ${clash.length} cubo(s) dentro de la zona de armado: ` +
+        clash.map(c => `(${(1000 * c.x).toFixed(0)}, ${(1000 * c.y).toFixed(0)})`).join(', ') + ' mm. Desplazala.</div>'
+      : '';
+    ['zx', 'zy', 'zyaw', 'zReset'].forEach(id => document.getElementById(id).disabled = !!tw.running);
+    document.querySelectorAll('.zn').forEach(b => b.disabled = !!tw.running);
     document.getElementById('btnRun').disabled = !!tw.running;
     document.getElementById('btnStop').disabled = !tw.running;
     document.getElementById('btnScan').disabled = !!tw.running;
@@ -660,7 +711,9 @@ document.getElementById('btnRun').onclick = async () => {
   if (!confirm(`Iniciar el armado "${name}" en el robot REAL.\n\n` +
                '¿Zona de ensamble vacía, cubos sobre la mesa y nadie dentro del área del robot?')) return;
   const m = document.getElementById('runMsg');
-  try { m.style.color = '#22c55e'; m.textContent = await post('/api/run', { usd: sel.value, piece_colors: '' }); }
+  const body = { usd: sel.value, piece_colors: '' };
+  if (runOrigin) { body.origin_xy = runOrigin.xy; body.origin_yaw_deg = runOrigin.yaw; }
+  try { m.style.color = '#22c55e'; m.textContent = await post('/api/run', body); }
   catch (e) { m.style.color = '#ef4444'; m.textContent = e.message; }
 };
 document.getElementById('btnScan').onclick = async () => {
@@ -668,7 +721,9 @@ document.getElementById('btnScan').onclick = async () => {
   if (!confirm('Detección de la mesa: el robot REAL recorre las vistas del barrido (no agarra nada).\n\n' +
                '¿Nadie dentro del área del robot?')) return;
   const m = document.getElementById('runMsg');
-  try { m.style.color = '#22c55e'; m.textContent = await post('/api/survey', { usd: sel.value }); }
+  const body = { usd: sel.value };
+  if (runOrigin) { body.origin_xy = runOrigin.xy; body.origin_yaw_deg = runOrigin.yaw; }
+  try { m.style.color = '#22c55e'; m.textContent = await post('/api/survey', body); }
   catch (e) { m.style.color = '#ef4444'; m.textContent = e.message; }
 };
 let scanShown = '';
@@ -974,7 +1029,24 @@ class LiveBridge:
             time.sleep(0.02)
         return fut.result()
 
-    def start_assembly(self, usd: str, piece_colors: str = '', start_step: int = 1) -> str:
+    @staticmethod
+    def _origin_params(origin_xy, origin_yaw_deg):
+        """Parámetros de la zona de armado (vacío = no se cambian)."""
+        from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+        out = []
+        if origin_xy is not None:
+            xy = [float(v) for v in origin_xy]
+            if len(xy) != 2 or not all(math.isfinite(v) for v in xy) or math.hypot(*xy) > 0.45:
+                raise RuntimeError(f'zona de armado inválida: {origin_xy}')
+            out.append(Parameter(name='assembly_origin_xy', value=ParameterValue(
+                type=ParameterType.PARAMETER_DOUBLE_ARRAY, double_array_value=xy)))
+        if origin_yaw_deg is not None:
+            out.append(Parameter(name='assembly_origin_yaw_deg', value=ParameterValue(
+                type=ParameterType.PARAMETER_DOUBLE, double_value=float(origin_yaw_deg))))
+        return out
+
+    def start_assembly(self, usd: str, piece_colors: str = '', start_step: int = 1,
+                       origin_xy=None, origin_yaw_deg=None) -> str:
         from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
         from rcl_interfaces.srv import SetParameters
         from std_srvs.srv import Trigger
@@ -991,7 +1063,7 @@ class LiveBridge:
             Parameter(name='usd_path', value=ParameterValue(type=S, string_value=usd)),
             Parameter(name='piece_colors', value=ParameterValue(type=S, string_value=piece_colors)),
             Parameter(name='start_step', value=ParameterValue(type=I, integer_value=int(start_step))),
-        ])
+        ] + self._origin_params(origin_xy, origin_yaw_deg))
         bad = [r.reason for r in self._call(self._cli_set, req).results if not r.successful]
         if bad:
             raise RuntimeError('parámetros rechazados: ' + '; '.join(bad))
@@ -1000,7 +1072,7 @@ class LiveBridge:
             raise RuntimeError(r.message)
         return r.message
 
-    def start_survey(self, usd: str) -> str:
+    def start_survey(self, usd: str, origin_xy=None, origin_yaw_deg=None) -> str:
         """Detección de la mesa: fija usd_path (zona de ensamble y colores pedidos) y llama ~/survey."""
         from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
         from rcl_interfaces.srv import SetParameters
@@ -1015,7 +1087,7 @@ class LiveBridge:
             if not hasattr(self, '_cli_set'):
                 self._cli_set = self.node.create_client(SetParameters, '/assembly_executor/set_parameters')
             req = SetParameters.Request(parameters=[Parameter(name='usd_path', value=ParameterValue(
-                type=ParameterType.PARAMETER_STRING, string_value=usd))])
+                type=ParameterType.PARAMETER_STRING, string_value=usd))] + self._origin_params(origin_xy, origin_yaw_deg))
             bad = [r.reason for r in self._call(self._cli_set, req).results if not r.successful]
             if bad:
                 raise RuntimeError('parámetros rechazados: ' + '; '.join(bad))
@@ -1087,9 +1159,11 @@ def make_handler(repo_root: str, default_usd: str | None = None, live: LiveBridg
                 body = json.loads(self.rfile.read(n) or b'{}')
                 if u.path == '/api/run':
                     msg = live.start_assembly(str(body.get('usd', '')), str(body.get('piece_colors', '')),
-                                              int(body.get('start_step', 1)))
+                                              int(body.get('start_step', 1)), body.get('origin_xy'),
+                                              body.get('origin_yaw_deg'))
                 elif u.path == '/api/survey':
-                    msg = live.start_survey(str(body.get('usd', '')))
+                    msg = live.start_survey(str(body.get('usd', '')), body.get('origin_xy'),
+                                            body.get('origin_yaw_deg'))
                 elif u.path == '/api/stop':
                     msg = live.stop_assembly()
                 else:

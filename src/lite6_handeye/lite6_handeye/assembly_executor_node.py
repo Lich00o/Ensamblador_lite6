@@ -574,7 +574,10 @@ class AssemblyExecutorNode(Node):
     def _run_assembly(self, survey: bool = False):
         self.stop_req = False
         self.survey_mode = survey
-        self.twin.update(running=True, active=None, carried=None, vacuum=False, parts={}, errors=[], target=None)
+        self.twin.update(running=True, active=None, carried=None, vacuum=False, parts={}, errors=[], target=None,
+                         usd=str(self.P('usd_path')),
+                         origin_xy=[float(v) for v in self.P('assembly_origin_xy')],
+                         origin_yaw_deg=float(self.P('assembly_origin_yaw_deg')))
         try:
             self._sequence()
         except (Abort, pp.PlanError) as e:
