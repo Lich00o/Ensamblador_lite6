@@ -56,6 +56,14 @@ HTML = r"""<!doctype html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>Simulador de Ensamble — Lite 6</title>
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+  "three/": "https://unpkg.com/three@0.160.0/",
+  "three/examples/jsm/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+  "urdf-loader": "https://unpkg.com/urdf-loader@0.12.3/src/URDFLoader.js"
+} }
+</script>
 <style>
   :root {
     --bg: #0d1117; --panel: #161b22; --card: #1f2630; --border: #2d3748;
@@ -153,9 +161,11 @@ HTML = r"""<!doctype html>
       <div class="pill" id="hudObj">En espera</div>
     </div>
     <div class="cam-btns">
-      <button onclick="setCam(0.75, 0.55)">Iso</button>
-      <button onclick="setCam(0.0, 1.48)">Planta</button>
-      <button onclick="setCam(0.0, 0.20)">Frente</button>
+      <span id="modelState" style="font-size:11px;color:#f59e0b;align-self:center"></span>
+      <button id="btn3d">Vista 2D</button>
+      <button onclick="camBtn(0.75, 0.55)">Iso</button>
+      <button onclick="camBtn(0.0, 1.48)">Planta</button>
+      <button onclick="camBtn(0.0, 0.20)">Frente</button>
     </div>
     <div class="timeline">
       <button id="btnPlay" class="primary">▶ Iniciar</button>
@@ -208,6 +218,7 @@ const cv = document.getElementById('cv');
 const ctx = cv.getContext('2d');
 
 function setCam(y, p) { camYaw = y; camPitch = p; draw(); }
+function camBtn(y, p) { if (window.use3d && window.setCam3d) window.setCam3d(y, p); else setCam(y, p); }
 
 function resize() {
   const r = cv.getBoundingClientRect();
@@ -289,10 +300,12 @@ function boxFaces(center, size, color, alpha, outline) {
   });
 }
 
+window.draw = () => draw();
 function draw() {
   const r = cv.getBoundingClientRect();
   ctx.clearRect(0, 0, r.width, r.height);
   if (!sim) return;
+  if (window.use3d && window.draw3d) { window.draw3d(sim, sim.frames[fIdx]); return; }
   const fr = sim.frames[fIdx];
   const tz = sim.table_z || 0;
 
@@ -493,7 +506,7 @@ document.getElementById('scrub').oninput = e => {
 document.getElementById('btnLoad').onclick = loadSim;
 
 // ================= Gemelo digital (robot real) =================
-const COLOR_RGB = { rojo: [0.86, 0.15, 0.15], naranja: [0.96, 0.5, 0.1], amarillo: [0.95, 0.8, 0.1],
+const COLOR_RGB = window.COLOR_RGB = { rojo: [0.86, 0.15, 0.15], naranja: [0.96, 0.5, 0.1], amarillo: [0.95, 0.8, 0.1],
   verde: [0.13, 0.7, 0.3], celeste: [0.2, 0.7, 0.95], cian: [0.2, 0.7, 0.95], azul: [0.15, 0.3, 0.9],
   morado: [0.55, 0.25, 0.8], rosa: [0.95, 0.4, 0.65] };
 let live = false, liveTimer = null, liveKey = '', liveBusy = false;
@@ -593,6 +606,161 @@ document.getElementById('usdSel').onchange = loadSim;
   } catch (e) {}
 })();
 </script>
+<script type="module">
+// ================= Vista 3D (three.js + URDF real: Lite 6 + soporte + Orbbec + ventosa) =================
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import URDFLoader from 'urdf-loader';
+
+const cv2d = document.getElementById('cv');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.domElement.id = 'cv3';
+cv2d.after(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0d1117);
+const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 20);
+const controls = new OrbitControls(camera, renderer.domElement);
+const TGT = [0.22, 0.05, 0.08];
+const R2T = (p) => new THREE.Vector3(p[0], p[2], -p[1]);       // ROS z-arriba -> three y-arriba
+controls.target.copy(R2T(TGT));
+controls.enableDamping = true;
+
+scene.add(new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(1.2, 2.0, 1.0); scene.add(sun);
+const fill = new THREE.DirectionalLight(0xffffff, 0.5); fill.position.set(-1, 0.8, -1.2); scene.add(fill);
+
+const world = new THREE.Group(); world.rotation.x = -Math.PI / 2; scene.add(world);   // marco link_base
+const table = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 1.0),
+  new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.95 }));
+table.position.set(0.2, 0, -0.0005); world.add(table);
+const grid = new THREE.GridHelper(1.0, 20, 0x475569, 0x3b4656); grid.rotation.x = Math.PI / 2;
+grid.position.set(0.2, 0, 0.0002); world.add(grid);
+world.add(new THREE.AxesHelper(0.09));
+
+let robot = null, robotState = 'cargando modelo...';
+(async () => {
+  try {
+    const r = await fetch('/api/urdf');
+    if (!r.ok) throw new Error((await r.json()).error || r.status);
+    const loader = new URDFLoader();
+    robot = loader.parse(await r.text(), '');
+    robot.traverse(o => { if (o.isMesh) { o.castShadow = false; } });
+    world.add(robot);
+    robotState = 'ok';
+    window.draw && window.draw();
+  } catch (e) { robotState = 'sin modelo URDF (' + e.message + '): brazo simplificado'; console.warn(e); }
+})();
+
+const dyn = new THREE.Group(); world.add(dyn);
+const BOX = new THREE.BoxGeometry(1, 1, 1);
+const EDGES = new THREE.EdgesGeometry(BOX);
+const matCache = new Map();
+function mat(rgb, opacity) {
+  const k = rgb.join(',') + '|' + opacity;
+  if (!matCache.has(k)) matCache.set(k, new THREE.MeshStandardMaterial({
+    color: new THREE.Color(rgb[0], rgb[1], rgb[2]), roughness: 0.6, transparent: opacity < 1, opacity,
+    depthWrite: opacity >= 1 }));
+  return matCache.get(k);
+}
+const lineMats = new Map();
+function lmat(color, dashed) {
+  const k = color + dashed;
+  if (!lineMats.has(k)) lineMats.set(k, dashed
+    ? new THREE.LineDashedMaterial({ color, dashSize: 0.008, gapSize: 0.006, transparent: true, opacity: 0.8 })
+    : new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.85 }));
+  return lineMats.get(k);
+}
+function box(center, size, rgb, opacity, edge, yaw = 0) {
+  const m = new THREE.Mesh(BOX, mat(rgb, opacity));
+  m.position.set(...center); m.scale.set(...size); m.rotation.z = yaw; dyn.add(m);
+  if (edge) { const e = new THREE.LineSegments(EDGES, lmat(edge, false)); e.position.copy(m.position);
+    e.scale.copy(m.scale); e.rotation.z = yaw; dyn.add(e); }
+}
+function polyline(pts, color, dashed = false, closed = false) {
+  const g = new THREE.BufferGeometry().setFromPoints(pts.map(p => new THREE.Vector3(...p)));
+  const l = closed ? new THREE.LineLoop(g, lmat(color, dashed)) : new THREE.Line(g, lmat(color, dashed));
+  if (dashed) l.computeLineDistances();
+  dyn.add(l);
+}
+function circle(cx, cy, z, r, color, dashed = false) {
+  const pts = []; for (let i = 0; i < 64; i++) { const a = i / 64 * 2 * Math.PI; pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a), z]); }
+  polyline(pts, color, dashed, true);
+}
+function clearDyn() {
+  for (const o of [...dyn.children]) { if (o.geometry && o.geometry !== BOX && o.geometry !== EDGES) o.geometry.dispose(); dyn.remove(o); }
+}
+
+window.draw3d = function (sim, fr) {
+  const tz = sim.table_z || 0;
+  clearDyn();
+  circle(0, 0, tz + 0.001, sim.reach_m, 0x38bdf8, true);
+  circle(sim.pickup_xy[0], sim.pickup_xy[1], tz + 0.001, 0.075, 0xf59e0b);
+  circle(sim.origin_xy[0], sim.origin_xy[1], tz + 0.001, 0.065, 0x38bdf8);
+  sim.parts.forEach((pm, i) => {
+    const ps = fr.parts[i];
+    if (ps.status !== 'colocado') box(pm.target_center, pm.size, [0.22, 0.74, 0.97], 0.15, 0x38bdf8);
+    if (ps.center) box(ps.center, pm.size, pm.color, 1, fr.active_idx === i ? 0xffffff : 0x0f172a);
+  });
+  (fr.inventory || []).forEach(c => {
+    const s = 0.03, col = (window.COLOR_RGB || {})[c.color] || [0.6, 0.6, 0.6];
+    const fade = c.age_s != null && c.age_s > 20 ? 0.5 : 1;
+    const edge = c.bad ? 0xef4444 : (c.confident ? 0xe2e8f0 : 0xfacc15);
+    box([c.x, c.y, tz + s / 2], [s, s, s], col, (c.confident ? 0.8 : 0.4) * fade, edge, c.yaw || 0);
+  });
+  if (fr.target) {
+    circle(fr.target[0], fr.target[1], tz + 0.002, 0.022, 0xf472b6);
+    polyline([[fr.target[0], fr.target[1], tz], [fr.target[0], fr.target[1], tz + 0.12]], 0xf472b6, true);
+  }
+  if (fr.footprint) polyline(fr.footprint.map(p => [p[0], p[1], tz + 0.002]), 0xa78bfa, true, true);
+  if (fr.active_idx != null && fr.parts[fr.active_idx].center) {
+    const pm = sim.parts[fr.active_idx];
+    polyline([fr.parts[fr.active_idx].center, pm.target_center], 0x38bdf8, true);
+  }
+  if (robot) {
+    fr.q_deg.forEach((d, i) => robot.setJointValue('joint' + (i + 1), d * Math.PI / 180));
+  } else {
+    polyline(fr.links, 0xe2e8f0);
+  }
+  // punta de la ventosa: verde con vacío
+  const tcp = new THREE.Mesh(new THREE.SphereGeometry(0.006, 16, 12),
+    new THREE.MeshBasicMaterial({ color: fr.vacuum ? 0x22c55e : 0xf43f5e }));
+  tcp.position.set(...fr.tcp); dyn.add(tcp);
+  const st = document.getElementById('modelState');
+  if (st) st.textContent = robotState === 'ok' ? '' : robotState;
+};
+
+window.setCam3d = function (yaw, pitch) {
+  const d = 1.0, t = TGT;
+  const p = [t[0] + d * Math.cos(pitch) * Math.cos(yaw + Math.PI * 0.75), t[1] + d * Math.cos(pitch) * Math.sin(yaw + Math.PI * 0.75), t[2] + d * Math.sin(pitch)];
+  camera.position.copy(R2T(p)); controls.target.copy(R2T(t)); controls.update();
+};
+window.setCam3d(0.75, 0.55);
+
+window.use3d = true;
+function applyMode() {
+  cv2d.style.display = window.use3d ? 'none' : '';
+  renderer.domElement.style.display = window.use3d ? '' : 'none';
+  document.getElementById('btn3d').textContent = window.use3d ? 'Vista 2D' : 'Vista 3D';
+  window.draw && window.draw();
+}
+document.getElementById('btn3d').onclick = () => { window.use3d = !window.use3d; applyMode(); };
+applyMode();
+
+function loop() {
+  const el = renderer.domElement;
+  if (window.use3d && el.clientWidth > 0) {
+    const w = el.clientWidth, h = el.clientHeight;
+    if (el.width !== Math.round(w * renderer.getPixelRatio()) || el.height !== Math.round(h * renderer.getPixelRatio())) {
+      renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+    }
+    controls.update();
+    renderer.render(scene, camera);
+  }
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
 </body>
 </html>
 """
@@ -623,6 +791,12 @@ class LiveBridge:
         self.node = rclpy.create_node('assembly_twin_web')
         self.node.create_subscription(JointState, js_topic, self._on_js, 20)
         self.node.create_subscription(String, twin_topic, self._on_twin,
+                                      QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        # modelo del robot (para la vista 3D): del robot_state_publisher; se guarda copia para
+        # poder dibujarlo aunque el bringup no esté corriendo
+        self._desc_cache = os.path.join(data_dir or '/tmp', 'twin_robot_description.urdf')
+        self._desc = open(self._desc_cache).read() if os.path.exists(self._desc_cache) else None
+        self.node.create_subscription(String, '/robot_description', self._on_desc,
                                       QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         # Cámara -> mapa de cubos en vivo (si hay calibración mano-ojo)
         self.watch = None
@@ -664,6 +838,18 @@ class LiveBridge:
                 self.t_js = self._time()
             if self.watch is not None:
                 self.watch.on_q(self.t_js, self.q)
+
+    def _on_desc(self, m):
+        if m.data and m.data != self._desc:
+            self._desc = m.data
+            try:
+                with open(self._desc_cache, 'w') as f:
+                    f.write(m.data)
+            except OSError:
+                pass
+
+    def robot_description(self):
+        return self._desc
 
     def _on_twin(self, m):
         try:
@@ -711,6 +897,22 @@ def make_handler(repo_root: str, default_usd: str | None = None, live: LiveBridg
                 if default_usd and not any(it['path'] == os.path.abspath(default_usd) for it in items):
                     items.insert(0, {'label': os.path.basename(default_usd), 'path': os.path.abspath(default_usd)})
                 return self._send(200, json.dumps(items).encode('utf-8'), 'application/json')
+            if u.path == '/api/urdf':
+                desc = live.robot_description() if live is not None else None
+                if not desc:
+                    return self._send(404, b'{"error": "sin robot_description"}', 'application/json')
+                from lite6_handeye import twin_model
+                return self._send(200, twin_model.build_urdf(desc).encode('utf-8'), 'application/xml')
+            if u.path.startswith('/pkg/'):
+                from lite6_handeye import twin_model
+                try:
+                    full = twin_model.resolve_pkg_path(u.path)
+                    with open(full, 'rb') as f:
+                        body = f.read()
+                except (ValueError, OSError, LookupError) as e:
+                    return self._send(404, str(e).encode('utf-8'), 'text/plain')
+                ext = os.path.splitext(full)[1].lower()
+                return self._send(200, body, twin_model.CONTENT_TYPES.get(ext, 'application/octet-stream'))
             if u.path == '/api/live':
                 if live is None:
                     return self._send(404, b'{"error": "servidor sin --live"}', 'application/json')
