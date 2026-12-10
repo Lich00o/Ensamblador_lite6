@@ -46,9 +46,10 @@ def resolve_pkg_path(url_path: str) -> str:
     parts = url_path.split('/', 3)              # ['', 'pkg', paquete, ruta]
     if len(parts) < 4 or parts[1] != 'pkg':
         raise ValueError('ruta inválida')
-    root = os.path.realpath(get_package_share_directory(parts[2]))
-    full = os.path.realpath(os.path.join(root, parts[3]))
-    if not full.startswith(root + os.sep):
+    # normpath (no realpath): con --symlink-install las mallas son enlaces a src/, fuera del share
+    root = os.path.normpath(get_package_share_directory(parts[2]))
+    full = os.path.normpath(os.path.join(root, parts[3]))
+    if '..' in parts[3].split('/') or not full.startswith(root + os.sep):
         raise ValueError('ruta fuera del paquete')
     return full
 
