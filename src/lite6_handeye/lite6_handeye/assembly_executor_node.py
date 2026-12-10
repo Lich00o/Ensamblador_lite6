@@ -74,7 +74,7 @@ class AssemblyExecutorNode(Node):
         d('piece_size_m', 0.030)
         d('clearance_m', 0.06)
         d('press_m', 0.002)
-        d('release_gap_m', 0.001)
+        d('release_gap_m', 0.001)             # punta de la ventosa sobre la cara de apoyo al soltar (- = presiona)
         d('reach_m', 0.42)
         d('near_view_m', 0.18)
         d('wide_view_m', 0.30)
@@ -156,6 +156,7 @@ class AssemblyExecutorNode(Node):
                      'carried': None, 'usd': str(self.P('usd_path')),
                      'origin_xy': [float(v) for v in self.P('assembly_origin_xy')],
                      'origin_yaw_deg': float(self.P('assembly_origin_yaw_deg')),
+                     'release_gap_mm': 1000 * float(self.P('release_gap_m')),
                      'pick_area': {'r_m': self.r_lim, 'deg': self.deg_lim}, 'inventory': [], 'parts': {}, 'target': None,
                      'errors': [], 'log': []}
         self.busy = False
@@ -614,7 +615,8 @@ class AssemblyExecutorNode(Node):
         self.twin.update(running=True, active=None, carried=None, vacuum=False, parts={}, errors=[], target=None,
                          usd=str(self.P('usd_path')),
                          origin_xy=[float(v) for v in self.P('assembly_origin_xy')],
-                         origin_yaw_deg=float(self.P('assembly_origin_yaw_deg')))
+                         origin_yaw_deg=float(self.P('assembly_origin_yaw_deg')),
+                         release_gap_mm=1000 * float(self.P('release_gap_m')))
         try:
             self._sequence()
         except (Abort, pp.PlanError) as e:
@@ -730,6 +732,13 @@ class AssemblyExecutorNode(Node):
             )
             self.move_joint(q_place_app, max(max_placed_z, st.target_top_z) + 0.03)
             self.line_td(st.approach_xyz, st.place_xyz, place_tool_yaw)
+            # Altura real de la punta al soltar (FK de las articulaciones medidas) respecto de donde debe
+            # quedar la cara superior del cubo: es lo que cae el cubo + lo que cedió la copa al agarrarlo.
+            tip_z = float((pp.lite6_fk(self.q()) @ np.array([0.0, 0.0, self.tcp, 1.0]))[2])
+            rel = {'ordenado_mm': 1000 * float(self.P('release_gap_m')), 'medido_mm': 1000 * (tip_z - st.target_top_z)}
+            self.log(f'  suelto: punta a {rel["medido_mm"]:+.1f} mm de la cara superior final '
+                     f'(ordenado {rel["ordenado_mm"]:+.1f} mm)')
+            self.twin_part(st.name, release=rel)
             self.twin['carried'] = None
             self.twin['parts'][st.name]['status'] = 'colocado'
             self.vacuum(False)
@@ -740,6 +749,7 @@ class AssemblyExecutorNode(Node):
                 e = self.verify_piece(st, cs.want_color(st.name, st.color, self.piece_colors), K, Dd,
                                       max_placed_z + 0.03)
                 if e:
+                    e['suelta_mm'] = rel['medido_mm']
                     errors.append(e)
                     self.twin['errors'] = errors
                     self.twin_part(st.name, error=e)
@@ -752,7 +762,8 @@ class AssemblyExecutorNode(Node):
             mean = float(np.mean([e['err_mm'] for e in errors]))
             self.log(f'error de colocación: medio {mean:.1f} mm, máximo {worst:.1f} mm '
                      f'({"cumple" if worst <= 3.0 else "NO cumple"} la meta de 3 mm) | '
-                     + '; '.join(f'{e["pieza"]} {e["err_mm"]:.1f} mm {e["giro_deg"]:+.1f}°' for e in errors))
+                     + '; '.join(f'{e["pieza"]} {e["err_mm"]:.1f} mm {e["giro_deg"]:+.1f}° suelta {e["suelta_mm"]:+.1f} mm'
+                                 for e in errors))
 
 
 def main():

@@ -8,6 +8,7 @@ Cubos disponibles: verde x3, rojo, celeste, amarillo.
       demo1_piramide.usda  verde + rojo en el suelo, celeste encima sobre la junta (puente)
       demo2_torre.usda     rojo / verde / amarillo apilados (3 niveles)
       demo3_esquina.usda   L en el suelo: verde en la esquina, celeste a un lado, amarillo al otro
+      demo4_piramide_impresa.usda  verde + rojo en el suelo, amarillo encima (cubos impresos 3D)
 """
 import os
 import sys
@@ -67,3 +68,8 @@ print(ensamble(f'{d}/demo3_esquina.usda', {
     'brazo_x_celeste': ('celeste', (P, 0, H)),
     'brazo_y_amarillo': ('amarillo', (0, P, H)),
 }, [('esquina_verde', 'brazo_x_celeste'), ('esquina_verde', 'brazo_y_amarillo')]))   # uniones de costado
+print(ensamble(f'{d}/demo4_piramide_impresa.usda', {     # cubos impresos 3D de 30 mm (sin deformación)
+    'base_verde': ('verde', (-P / 2, 0, H)),
+    'base_rojo': ('rojo', (P / 2, 0, H)),
+    'cima_amarillo': ('amarillo', (0, 0, H + L)),
+}, [('base_verde', 'cima_amarillo'), ('base_rojo', 'cima_amarillo')]))

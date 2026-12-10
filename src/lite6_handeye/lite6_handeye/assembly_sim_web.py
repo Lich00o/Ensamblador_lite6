@@ -222,6 +222,10 @@ HTML = r"""<!doctype html>
         </div>
         <div id="zoneWarn" style="margin-top:4px"></div>
       </div>
+      <label style="font-size:12px;display:block;margin-bottom:6px" title="Altura de la punta de la ventosa sobre la cara superior final del cubo al apagar el vacío. Negativo = presiona.">
+        Soltar a <input id="relGap" type="number" step="0.5" min="-3" max="15" style="width:56px"> mm sobre el destino
+        <span id="relInfo" style="color:var(--muted)"></span>
+      </label>
       <div style="display:flex;gap:8px">
         <button id="btnRun" class="primary" style="flex:1">▶ Iniciar armado</button>
         <button id="btnStop" style="flex:1;background:#7f1d1d;border-color:#dc2626;color:#fff">■ Detener</button>
@@ -728,8 +732,16 @@ async function pollLive() {
     document.getElementById('liveLog').textContent = (tw.log || []).slice().reverse().join('\n');
     const E = tw.errors || [];
     document.getElementById('errSummary').innerHTML = E.length
-      ? `Error de colocación: medio <b>${(E.reduce((s, e) => s + e.err_mm, 0) / E.length).toFixed(1)} mm</b>, máx <b>${Math.max(...E.map(e => e.err_mm)).toFixed(1)} mm</b> (meta 3 mm)`
+      ? `Error de colocación: medio <b>${(E.reduce((s, e) => s + e.err_mm, 0) / E.length).toFixed(1)} mm</b>, máx <b>${Math.max(...E.map(e => e.err_mm)).toFixed(1)} mm</b> (meta 3 mm)<br>`
+        + E.map(e => `${e.pieza}: ${e.err_mm.toFixed(1)} mm (dx ${e.dx_mm.toFixed(1)}, dy ${e.dy_mm.toFixed(1)}), giro ${e.giro_deg.toFixed(1)}°`
+                     + (e.suelta_mm != null ? `, soltó a ${e.suelta_mm.toFixed(1)} mm` : '')).join('<br>')
       : '';
+    const rgEl = document.getElementById('relGap');
+    if (tw.release_gap_mm != null && document.activeElement !== rgEl && !rgEl.dataset.edited) rgEl.value = tw.release_gap_mm.toFixed(1);
+    rgEl.oninput = () => { rgEl.dataset.edited = '1'; };
+    rgEl.disabled = !!tw.running;
+    const rels = Object.values(P).filter(t => t.release).map(t => t.release.medido_mm);
+    document.getElementById('relInfo').textContent = rels.length ? `(última: ${rels[rels.length - 1].toFixed(1)} mm)` : '';
   } catch (e) {
     document.getElementById('liveInfo').textContent = 'sin conexión con el servidor';
   } finally { liveBusy = false; }
@@ -775,6 +787,8 @@ document.getElementById('btnRun').onclick = async () => {
   const m = document.getElementById('runMsg');
   const body = { usd: sel.value, piece_colors: '' };
   if (runOrigin) { body.origin_xy = runOrigin.xy; body.origin_yaw_deg = runOrigin.yaw; }
+  const rg = parseFloat(document.getElementById('relGap').value);
+  if (Number.isFinite(rg)) body.release_gap_mm = rg;
   try { m.style.color = '#22c55e'; m.textContent = await post('/api/run', body); }
   catch (e) { m.style.color = '#ef4444'; m.textContent = e.message; }
 };
@@ -1132,8 +1146,19 @@ class LiveBridge:
                 type=ParameterType.PARAMETER_DOUBLE, double_value=float(origin_yaw_deg))))
         return out
 
+    @staticmethod
+    def _release_params(release_gap_mm):
+        from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+        if release_gap_mm is None:
+            return []
+        g = float(release_gap_mm)
+        if not (math.isfinite(g) and -3.0 <= g <= 15.0):
+            raise RuntimeError(f'altura de suelta fuera de rango (-3 a 15 mm): {release_gap_mm}')
+        return [Parameter(name='release_gap_m', value=ParameterValue(
+            type=ParameterType.PARAMETER_DOUBLE, double_value=g / 1000.0))]
+
     def start_assembly(self, usd: str, piece_colors: str = '', start_step: int = 1,
-                       origin_xy=None, origin_yaw_deg=None) -> str:
+                       origin_xy=None, origin_yaw_deg=None, release_gap_mm=None) -> str:
         from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
         from rcl_interfaces.srv import SetParameters
         from std_srvs.srv import Trigger
@@ -1151,7 +1176,7 @@ class LiveBridge:
             Parameter(name='usd_path', value=ParameterValue(type=S, string_value=usd)),
             Parameter(name='piece_colors', value=ParameterValue(type=S, string_value=piece_colors)),
             Parameter(name='start_step', value=ParameterValue(type=I, integer_value=int(start_step))),
-        ] + self._origin_params(origin_xy, origin_yaw_deg))
+        ] + self._origin_params(origin_xy, origin_yaw_deg) + self._release_params(release_gap_mm))
         bad = [r.reason for r in self._call(self._cli_set, req).results if not r.successful]
         if bad:
             raise RuntimeError('parámetros rechazados: ' + '; '.join(bad))
@@ -1248,7 +1273,7 @@ def make_handler(repo_root: str, default_usd: str | None = None, live: LiveBridg
                 if u.path == '/api/run':
                     msg = live.start_assembly(str(body.get('usd', '')), str(body.get('piece_colors', '')),
                                               int(body.get('start_step', 1)), body.get('origin_xy'),
-                                              body.get('origin_yaw_deg'))
+                                              body.get('origin_yaw_deg'), body.get('release_gap_mm'))
                 elif u.path == '/api/survey':
                     msg = live.start_survey(str(body.get('usd', '')), body.get('origin_xy'),
                                             body.get('origin_yaw_deg'))
