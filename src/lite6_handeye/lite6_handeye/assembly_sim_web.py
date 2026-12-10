@@ -300,7 +300,6 @@ function boxFaces(center, size, color, alpha, outline) {
   });
 }
 
-window.draw = () => draw();
 function draw() {
   const r = cv.getBoundingClientRect();
   ctx.clearRect(0, 0, r.width, r.height);
@@ -644,6 +643,12 @@ let robot = null, robotState = 'cargando modelo...';
     const r = await fetch('/api/urdf');
     if (!r.ok) throw new Error((await r.json()).error || r.status);
     const loader = new URDFLoader();
+    const baseMeshCb = loader.loadMeshCb.bind(loader);
+    loader.loadMeshCb = (path, manager, done) => baseMeshCb(path, manager, (obj, err) => {
+      // ColladaLoader gira la malla Z-arriba a Y-arriba; el URDF ya está en Z-arriba
+      if (obj && /\.dae$/i.test(path)) obj.rotation.set(0, 0, 0);
+      done(obj, err);
+    });
     robot = loader.parse(await r.text(), '');
     robot.traverse(o => { if (o.isMesh) { o.castShadow = false; } });
     world.add(robot);
