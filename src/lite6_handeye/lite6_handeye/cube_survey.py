@@ -152,6 +152,17 @@ def greedy_cover(samples, polys, min_gain: int = 1) -> tuple[list[int], np.ndarr
     return chosen, covered
 
 
+def order_sweep(points, start) -> list[int]:
+    """Orden de visita en barrido angular alrededor de la base (sin cruzar de un lado al otro, que gira
+    mucho joint1 y acerca la cámara al antebrazo), empezando por el extremo más cercano a `start`."""
+    ang = [float(np.arctan2(p[1], p[0])) for p in points]
+    idx = sorted(range(len(points)), key=lambda k: ang[k])
+    a0 = float(np.arctan2(start[1], start[0]))
+    if idx and abs(ang[idx[-1]] - a0) < abs(ang[idx[0]] - a0):
+        idx.reverse()
+    return idx
+
+
 def order_tour(points, start) -> list[int]:
     """Orden de visita por vecino más cercano desde `start` (menos recorrido del brazo)."""
     left = list(range(len(points)))

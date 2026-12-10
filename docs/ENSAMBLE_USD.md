@@ -34,6 +34,9 @@ montado en el contenedor).
    cada color por separado** (si no, un cubo pegado a la cinta verde se funde con ella). Un cubo visto
    en dos fotos se queda con la más centrada. Excluye la **zona de ensamble** (fija: destinos ±
    `assembly_keepout_m`), lo ya colocado y lo fuera del área. Imagen anotada: `/tmp/assembly_look.jpg`.
+   La cámara con su soporte choca con el antebrazo (`link4`) si la muñeca queda con el giro de cámara 0°
+   a 0.43-0.53 m, o si joint6 da una vuelta completa entre vistas. Por eso las vistas usan el giro con
+   holgura (en la práctica -90°, unos +38 mm) y joint6 se normaliza a ±180°.
 3. Por pieza: elige el cubo del color pedido identificado desde arriba (tono a ≤ `hue_tol` y silueta a
    ≤ `conf_residual_px`); si no hay, visita los de color dudoso. De cerca (`near_view_m`) confirma el
    color. Si no coincide, el cubo queda con su color real para otra pieza; si falla con el color pedido
@@ -58,6 +61,7 @@ ros2 service call /assembly_executor/assemble std_srvs/srv/Trigger {}
 | `survey_view_m` | 0.435 | altura máx. de las vistas del barrido; baja de a 2.5 cm hasta `wide_view_m` si no hay IK. A 0.475-0.525 m la cámara choca con el brazo (C31) |
 | `pick_area_r_m`, `pick_area_deg` | `[0.15, 0.42]`, `[-90, 90]` | área de trabajo donde se buscan cubos |
 | `scan_edge_m`, `assembly_keepout_m` | 0.03, 0.04 | borde de foto no confiable; margen de la zona de ensamble |
+| `view_yaw_offsets_deg`, `camera_clearance_m`, `path_clearance_m` | `[0,-90,180,90]`, 0.015, 0.008 | autocolisión cámara-brazo (`self_collision.py`): cada vista prueba esos giros de cámara y usa el primero con holgura; cada traslado articular se revisa y, si no hay holgura, pasa por la vista de reposo o aborta sin moverse |
 | `home_xy` | `[0.28, 0.0]` | vista de reposo (cámara a `wide_view_m`) |
 | `conf_residual_px`, `hue_tol` | 6.0, 10.0 | exigencia para identificar desde arriba |
 | `confirm_height` | `false` | exigir alto = múltiplo de la arista (solo con un alto confiable, p. ej. profundidad) |

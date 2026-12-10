@@ -96,6 +96,9 @@ class AssemblyExecutorNode(Node):
         d('scan_edge_m', 0.03)                # borde de cada foto que no cuenta como visto (cubos cortados)
         d('assembly_keepout_m', 0.04)         # margen alrededor de los destinos: ahí no se recoge
         d('home_xy', [0.28, 0.0])             # vista de reposo (cámara a wide_view_m sobre este punto)
+        d('view_yaw_offsets_deg', [0.0, -90.0, 180.0, 90.0])  # giros de cámara a probar en cada vista
+        d('camera_clearance_m', 0.015)        # holgura mín. cámara-brazo en las vistas (caja conservadora)
+        d('path_clearance_m', 0.008)          # holgura mín. en un traslado; si no, pasa por la vista de reposo
         d('piece_colors', '')                 # 'cubo_izq:rojo,cubo_der:azul' (vacío: color del USD o cualquiera)
         d('conf_residual_px', 6.0)            # ajuste de silueta máx. para identificar color desde arriba
         d('hue_tol', 10.0)                    # distancia de tono máx. (0-179) para identificar desde arriba
@@ -112,6 +115,13 @@ class AssemblyExecutorNode(Node):
         self.X = calib_io.tf_dict_to_T(calib_io.load_result(D + 'lite6_zed_calib.yaml')['eef_to_optical'])
         self.r_lim = [float(v) for v in P('pick_area_r_m')]
         self.deg_lim = [float(v) for v in P('pick_area_deg')]
+        # Autocolisión cámara-brazo: mallas de colisión del URDF (cache de la web del gemelo o /robot_description)
+        self.sc = None
+        try:
+            from lite6_handeye.self_collision import SelfCollision
+            self.sc = SelfCollision.from_urdf(open(D + 'twin_robot_description.urdf').read(), spacing=0.006)
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().warn(f'sin chequeo de autocolisión cámara-brazo: {e!r}')
         home = np.array(P('home_xy'), dtype=float)
         self.Q_HOME_XY = home
         self.q_view, _ = self.view_q(home, [float(P('wide_view_m'))])
@@ -163,15 +173,25 @@ class AssemblyExecutorNode(Node):
     Q_SEED = np.array([0.658642, 0.598964, 1.357439, -0.000383, 0.760918, 0.65827])
 
     def view_q(self, xy, heights):
-        """Articulaciones de la vista con la cámara sobre xy, a la primera altura con IK. (q, h) o (None, None)."""
+        """Articulaciones de la vista con la cámara sobre xy: la primera altura con IK y, en ella, el primer
+        giro de cámara (`view_yaw_offsets_deg`) sin chocar con el brazo. (q, h) o (None, None)."""
         yaw = float(np.arctan2(xy[1], xy[0]))
-        seed = self.Q_SEED.copy()
-        seed[0] += yaw - seed[0]
-        seed[5] += yaw - self.Q_SEED[0]
+        min_clear = float(self.P('camera_clearance_m'))
         for h in heights:
-            T_eef = det.observe_eef_pose(xy, float(h), self.X, self.table_z, yaw)
-            q, ok = pp.lite6_ik_6dof(T_eef, seed)
-            if ok and pp.within_limits(q):
+            for off in np.radians([float(v) for v in self.P('view_yaw_offsets_deg')]):
+                seed = self.Q_SEED.copy()
+                seed[0] = yaw
+                seed[5] = self.Q_SEED[5] + yaw - self.Q_SEED[0] + off
+                T_eef = det.observe_eef_pose(xy, float(h), self.X, self.table_z, yaw + off)
+                q, ok = pp.lite6_ik_6dof(T_eef, seed)
+                if ok:
+                    # joint6 a ±180°: misma pose, sin dar una vuelta completa entre vistas (barre la cámara)
+                    q = q.copy()
+                    q[5] = (q[5] + np.pi) % (2 * np.pi) - np.pi
+                if not ok or not pp.within_limits(q):
+                    continue
+                if self.sc is not None and self.sc.clearance(q)[0] < min_clear:
+                    continue
                 return q, float(h)
         return None, None
 
@@ -208,7 +228,7 @@ class AssemblyExecutorNode(Node):
             polys.append(cw.shrink_poly([tuple(p) for p in fp], float(self.P('scan_edge_m'))))
         samples = cs.area_samples(self.r_lim, self.deg_lim, 0.02)
         chosen, covered = cs.greedy_cover(samples, polys)
-        order = cs.order_tour([cands[i][0] for i in chosen], self.Q_HOME_XY)
+        order = cs.order_sweep([cands[i][0] for i in chosen], self.Q_HOME_XY)
         self.scan_views = [(cands[chosen[k]][0], cands[chosen[k]][1], cands[chosen[k]][2],
                             np.array(polys[chosen[k]])) for k in order]
         miss = samples[~covered]
@@ -311,6 +331,22 @@ class AssemblyExecutorNode(Node):
         low = pp.min_tool_height(q0, q_dst, self.tcp, samples=60)
         if low < floor:
             raise Abort(f'el traslado bajaría la herramienta a {1000 * low:.0f} mm (mín. {1000 * floor:.0f})')
+        if self.sc is not None:
+            need = float(self.P('path_clearance_m'))
+            d, who, s_ = self.sc.path_clearance(q0, q_dst, step_rad=0.05)
+            if d < need:
+                # desvío por la vista de reposo (cámara lejos del antebrazo) si así ambos tramos quedan holgados
+                d1 = self.sc.path_clearance(q0, self.q_view, step_rad=0.05)[0]
+                d2 = self.sc.path_clearance(self.q_view, q_dst, step_rad=0.05)[0]
+                if min(d1, d2) >= need and pp.min_tool_height(q0, self.q_view, self.tcp, samples=60) >= floor \
+                        and pp.min_tool_height(self.q_view, q_dst, self.tcp, samples=60) >= floor:
+                    self.log(f'  traslado directo con la cámara a {1000 * d:.0f} mm de {who}: paso por reposo')
+                    self.run_traj([self.q_view], [max(2.0, float(np.max(np.abs(self.q_view - q0)))
+                                                      / float(self.P('joint_vel')))])
+                    q0 = self.q_view
+                elif d < 0.0:
+                    raise Abort(f'la cámara chocaría con {who} ({1000 * d:.0f} mm, a {100 * s_:.0f}% del '
+                                'traslado): no se mueve')
         self.run_traj([q_dst], [max(2.0, float(np.max(np.abs(q_dst - q0))) / float(self.P('joint_vel')))])
 
     def line_td(self, a, b, yaw: float):
