@@ -90,7 +90,7 @@ class AssemblyExecutorNode(Node):
         d('start_step', 1)                    # retomar desde esta pieza (1 = todas); las anteriores ya están
         d('survey_only', False)                # solo vista aérea + inventario, sin agarrar nada
         # Vista aérea inicial (inventario de cubos de la mesa)
-        d('survey_view_m', 0.45)              # altura de la cámara sobre la mesa; si no hay IK baja de a 2.5 cm
+        d('survey_view_m', 0.60)              # altura máx. de la cámara sobre la mesa; si no hay IK baja de a 2.5 cm (tope real ~0.53)
         d('pick_area_r_m', [0.15, 0.42])      # área de trabajo: radio mín./máx. desde la base (m)
         d('pick_area_deg', [-90.0, 90.0])     # área de trabajo: ángulo mín./máx. atan2(y, x) (grados)
         d('scan_edge_m', 0.03)                # borde de cada foto que no cuenta como visto (cubos cortados)
@@ -196,7 +196,7 @@ class AssemblyExecutorNode(Node):
     def _plan_scan(self, K, Dd):
         w, h_img = int(self.info.width), int(self.info.height)
         corners = [(0, 0), (w, 0), (w, h_img), (0, h_img)]
-        hs = np.arange(float(self.P('survey_view_m')), float(self.P('wide_view_m')) - 1e-6, -0.05)
+        hs = np.arange(float(self.P('survey_view_m')), float(self.P('wide_view_m')) - 1e-6, -0.025)
         cands, polys = [], []
         for c in cs.scan_candidates(self.r_lim, self.deg_lim):
             q_s, h = self.view_q(c, hs)
@@ -213,7 +213,7 @@ class AssemblyExecutorNode(Node):
                             np.array(polys[chosen[k]])) for k in order]
         miss = samples[~covered]
         self.log(f'barrido del área: {len(self.scan_views)} vistas cubren {100 * covered.mean():.0f}% del área '
-                 f'(r {self.r_lim} m, ángulo {self.deg_lim}°)'
+                 f'(r {self.r_lim} m, ángulo {self.deg_lim}°), alturas {[round(1000 * v[2]) for v in self.scan_views]} mm'
                  + (f'; sin cubrir (fuera de IK) cerca de ' + ', '.join(
                      f'({1000 * p[0]:.0f}, {1000 * p[1]:.0f})' for p in miss[::max(1, len(miss) // 4)][:4])
                     if len(miss) else ''))
