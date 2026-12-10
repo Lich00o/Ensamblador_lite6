@@ -26,6 +26,7 @@ Flujo (servicio ~/assemble, std_srvs/Trigger):
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 
@@ -53,6 +54,7 @@ from lite6_handeye import piece_detector as det
 from lite6_handeye.image_conv import image_to_numpy, to_bgr
 
 J = [f'joint{i}' for i in range(1, 7)]
+SCAN_DIR = '/tmp/assembly_scan'      # fotos anotadas del último barrido (las sirve la web del gemelo)
 
 
 class Abort(Exception):
@@ -151,6 +153,8 @@ class AssemblyExecutorNode(Node):
         self.stop_req = False
         self.goal_handle = None
         self.create_service(Trigger, '~/stop', self._on_stop, callback_group=cb)
+        self.survey_mode = False
+        self.create_service(Trigger, '~/survey', self._on_survey, callback_group=cb)
         threading.Thread(target=self._plan_scan_bg, daemon=True).start()
         self.log('listo: llamar ~/assemble')
 
@@ -369,7 +373,7 @@ class AssemblyExecutorNode(Node):
             self.log(f'  corrección xy: dx={-e[0]:+.2f} dy={-e[1]:+.2f} mm')
         return f
 
-    def look(self, q_look, floor, K, Dd, ref, center, search, min_sat, residual):
+    def look(self, q_look, floor, K, Dd, ref, center, search, min_sat, residual, dbg_path=None, dbg_poly=None):
         """Va a q_look, toma foto y devuelve (detecciones, tonos)."""
         self.move_joint(q_look, floor)
         time.sleep(0.8)
@@ -394,7 +398,12 @@ class AssemblyExecutorNode(Node):
             name, _ = cs.hue_to_color(hues[-1])
             cv2.putText(dbg, f'{name} H={hues[-1] if hues[-1] is None else round(hues[-1])} r={f["residual_px"]:.1f}',
                         (int(uv[0]) - 60, int(uv[1]) - 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+        if dbg_poly is not None:                      # parte de la foto que cuenta en el barrido
+            uv = det.project([[x, y, self.table_z + self.size] for x, y in dbg_poly], T, K, Dd)
+            cv2.polylines(dbg, [uv.astype(np.int32)], True, (0, 200, 255), 2)
         cv2.imwrite('/tmp/assembly_look.jpg', dbg)   # última vista analizada (depuración)
+        if dbg_path:
+            cv2.imwrite(dbg_path, cv2.resize(dbg, (dbg.shape[1] // 2, dbg.shape[0] // 2)))
         return found, hues
 
     def check_assembly_zone_free(self, steps, K, Dd, floor):
@@ -459,11 +468,16 @@ class AssemblyExecutorNode(Node):
         kw = dict(conf_residual_px=float(self.P('conf_residual_px')), hue_tol=float(self.P('hue_tol')))
         seen = []
         inv = []
+        os.makedirs(SCAN_DIR, exist_ok=True)
+        for old in os.listdir(SCAN_DIR):
+            os.remove(os.path.join(SCAN_DIR, old))
+        stamp = time.strftime('%H:%M:%S')
         for i, (c, q_s, h, fp) in enumerate(self.scan_views):
             self.check_stop()
             lo, hi = fp.min(axis=0), fp.max(axis=0)
             found, hues = self.look(q_s, floor, K, Dd, None, (lo + hi) / 2, list(hi - lo),
-                                    int(self.P('wide_min_saturation')), res)
+                                    int(self.P('wide_min_saturation')), res,
+                                    dbg_path=f'{SCAN_DIR}/vista_{i + 1}.jpg', dbg_poly=fp)
             for f, hue in zip(found, hues):
                 if not cs.points_in_poly([[f['x'], f['y']]], fp)[0]:
                     continue                           # en el borde de la foto: lo ve mejor otra vista
@@ -477,6 +491,7 @@ class AssemblyExecutorNode(Node):
             for it in inv:
                 it['reachable'] = it['reachable'] and cs.in_pick_area(it['x'], it['y'], self.r_lim, self.deg_lim)
             self.twin_inventory(inv)
+            self.twin_pub(scan={'n': i + 1, 'total': len(self.scan_views), 'stamp': stamp})
             self.log(f'barrido {i + 1}/{len(self.scan_views)} ({1000 * c[0]:.0f}, {1000 * c[1]:.0f}) mm '
                      f'a {1000 * h:.0f} mm: {len(found)} detección(es)')
         self.log(f'barrido del área: {cs.summary(inv)}')
@@ -526,6 +541,16 @@ class AssemblyExecutorNode(Node):
         res.success, res.message = True, 'ensamble iniciado (ver ~/state)'
         return res
 
+    def _on_survey(self, req, res):
+        """Solo detección de la mesa: barrido + inventario, sin agarrar nada (como survey_only)."""
+        if self.busy:
+            res.success, res.message = False, 'ya hay un ensamble en curso'
+            return res
+        self.busy = True
+        threading.Thread(target=self._run_assembly, args=(True,), daemon=True).start()
+        res.success, res.message = True, 'detección de la mesa iniciada'
+        return res
+
     def _on_stop(self, req, res):
         """Detiene el ensamble: cancela el movimiento en curso y aborta antes del siguiente paso.
         La ventosa queda como está (si lleva un cubo, no lo suelta en el aire)."""
@@ -544,15 +569,17 @@ class AssemblyExecutorNode(Node):
         if self.stop_req:
             raise Abort('detenido por el usuario')
 
-    def _run_assembly(self):
+    def _run_assembly(self, survey: bool = False):
         self.stop_req = False
+        self.survey_mode = survey
         self.twin.update(running=True, active=None, carried=None, vacuum=False, parts={}, errors=[], target=None)
         try:
             self._sequence()
         except (Abort, pp.PlanError) as e:
             self.log(f'ABORTADO: {e}')
         except Exception as e:  # noqa: BLE001
-            self.get_logger().error(f'error inesperado: {e!r}')
+            import traceback
+            self.get_logger().error(f'error inesperado: {e!r}\n{traceback.format_exc()}')
         finally:
             self.busy = False
             self.twin_pub(running=False, active=None, target=None)
@@ -604,7 +631,7 @@ class AssemblyExecutorNode(Node):
         inv = None
         errors = []
 
-        if self.P('survey_only'):
+        if self.P('survey_only') or self.survey_mode:
             floor = self.table_z + self.size + 0.03
             inv = self.survey(K, Dd, steps, floor)
             for st in steps:
@@ -615,7 +642,7 @@ class AssemblyExecutorNode(Node):
                             f'{"identificado" if c["confident"] else "dudoso, se confirmaría de cerca"}'
                             if c else 'SIN CANDIDATO'))
             self.move_joint(self.q_view, floor)
-            self.log('survey_only: listo, no se agarró nada')
+            self.log('detección de la mesa lista: no se agarró nada')
             return
 
         start = int(self.P('start_step'))

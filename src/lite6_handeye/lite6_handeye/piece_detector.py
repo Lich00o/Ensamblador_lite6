@@ -193,8 +193,13 @@ def segment_diff(bgr, ref_bgr, roi, thr=22.0, w_light=0.35, min_area=400, min_sa
 
 def dominant_hue(bgr, center_uv, min_sat=120, r=15):
     """Tono (HSV, 0-179) de los píxeles saturados alrededor de center_uv: el color del cubo visto ahí."""
+    if not np.all(np.isfinite(center_uv)):
+        return None
     u, v = int(round(center_uv[0])), int(round(center_uv[1]))
-    hsv = cv2.cvtColor(bgr[max(0, v - r):v + r + 1, max(0, u - r):u + r + 1], cv2.COLOR_BGR2HSV).reshape(-1, 3)
+    patch = bgr[max(0, v - r):max(0, v + r + 1), max(0, u - r):max(0, u + r + 1)]
+    if patch.size == 0:                       # centro fuera de la imagen (cubo en el borde de la foto)
+        return None
+    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV).reshape(-1, 3)
     h = hsv[hsv[:, 1] > min_sat, 0].astype(float)
     if len(h) < 20:
         return None

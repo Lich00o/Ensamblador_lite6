@@ -50,6 +50,8 @@ def discover_usds(repo_root: str) -> list[dict]:
     return found
 
 
+SCAN_DIR = '/tmp/assembly_scan'   # fotos del barrido que escribe assembly_executor_node (mismo contenedor)
+
 HTML = r"""<!doctype html>
 <html lang="es">
 <head>
@@ -208,6 +210,11 @@ HTML = r"""<!doctype html>
       <div style="display:flex;gap:8px">
         <button id="btnRun" class="primary" style="flex:1">▶ Iniciar armado</button>
         <button id="btnStop" style="flex:1;background:#7f1d1d;border-color:#dc2626;color:#fff">■ Detener</button>
+      </div>
+      <button id="btnScan" style="width:100%;margin-top:8px">🔍 Detectar mesa (solo barrido, no agarra)</button>
+      <div id="scanBox" style="display:none;margin-top:8px">
+        <div id="scanInfo" style="font-size:12px;color:var(--muted);margin-bottom:4px"></div>
+        <div id="scanImgs" style="display:grid;grid-template-columns:1fr 1fr;gap:4px"></div>
       </div>
       <div id="runMsg" style="font-size:12px;margin-top:6px;color:var(--muted)">
         Elegí una configuración: se ve su plan en la vista. Antes de iniciar: zona de ensamble vacía,
@@ -594,6 +601,8 @@ async function pollLive() {
     const ai = sim.parts.findIndex(pm => pm.name === tw.active);
     document.getElementById('btnRun').disabled = !!tw.running;
     document.getElementById('btnStop').disabled = !tw.running;
+    document.getElementById('btnScan').disabled = !!tw.running;
+    showScan(tw.scan);
     document.getElementById('runSel').disabled = !!tw.running;
     if (!tw.running) Object.keys(P).forEach(k => { if (!sim.parts.some(pm => pm.name === k)) delete P[k]; });
     sim.frames = [{ q_deg: d.q_deg, links: d.links, tcp: d.tcp, vacuum: !!tw.vacuum,
@@ -652,6 +661,32 @@ document.getElementById('btnRun').onclick = async () => {
   try { m.style.color = '#22c55e'; m.textContent = await post('/api/run', { usd: sel.value, piece_colors: '' }); }
   catch (e) { m.style.color = '#ef4444'; m.textContent = e.message; }
 };
+document.getElementById('btnScan').onclick = async () => {
+  const sel = document.getElementById('runSel');
+  if (!confirm('Detección de la mesa: el robot REAL recorre las vistas del barrido (no agarra nada).\n\n' +
+               '¿Nadie dentro del área del robot?')) return;
+  const m = document.getElementById('runMsg');
+  try { m.style.color = '#22c55e'; m.textContent = await post('/api/survey', { usd: sel.value }); }
+  catch (e) { m.style.color = '#ef4444'; m.textContent = e.message; }
+};
+let scanShown = '';
+function showScan(sc) {
+  if (!sc) return;
+  document.getElementById('scanBox').style.display = '';
+  document.getElementById('scanInfo').textContent =
+    `Barrido ${sc.stamp}: vista ${sc.n}/${sc.total} · contorno naranja = parte que cuenta; clic para ampliar`;
+  const key = sc.stamp + '/' + sc.n;
+  if (key === scanShown) return;
+  scanShown = key;
+  const box = document.getElementById('scanImgs');
+  box.innerHTML = '';
+  for (let i = 1; i <= sc.n; i++) {
+    const url = `/api/scan/vista_${i}.jpg?t=${encodeURIComponent(key)}`;
+    const a = document.createElement('a'); a.href = url; a.target = '_blank';
+    a.innerHTML = `<img src="${url}" style="width:100%;border-radius:4px;display:block" title="vista ${i}">`;
+    box.appendChild(a);
+  }
+}
 document.getElementById('btnStop').onclick = async () => {
   const m = document.getElementById('runMsg');
   try { m.style.color = '#f59e0b'; m.textContent = await post('/api/stop'); }
@@ -963,6 +998,30 @@ class LiveBridge:
             raise RuntimeError(r.message)
         return r.message
 
+    def start_survey(self, usd: str) -> str:
+        """Detección de la mesa: fija usd_path (zona de ensamble y colores pedidos) y llama ~/survey."""
+        from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+        from rcl_interfaces.srv import SetParameters
+        from std_srvs.srv import Trigger
+        if self.twin.get('running'):
+            raise RuntimeError('ya hay un ensamble en curso')
+        if not hasattr(self, '_cli_survey'):
+            self._cli_survey = self.node.create_client(Trigger, '/assembly_executor/survey')
+        if usd:
+            if not os.path.isfile(usd):
+                raise RuntimeError(f'no existe {usd}')
+            if not hasattr(self, '_cli_set'):
+                self._cli_set = self.node.create_client(SetParameters, '/assembly_executor/set_parameters')
+            req = SetParameters.Request(parameters=[Parameter(name='usd_path', value=ParameterValue(
+                type=ParameterType.PARAMETER_STRING, string_value=usd))])
+            bad = [r.reason for r in self._call(self._cli_set, req).results if not r.successful]
+            if bad:
+                raise RuntimeError('parámetros rechazados: ' + '; '.join(bad))
+        r = self._call(self._cli_survey, Trigger.Request())
+        if not r.success:
+            raise RuntimeError(r.message)
+        return r.message
+
     def stop_assembly(self) -> str:
         from std_srvs.srv import Trigger
         if not hasattr(self, '_cli_stop'):
@@ -1020,6 +1079,8 @@ def make_handler(repo_root: str, default_usd: str | None = None, live: LiveBridg
                 if u.path == '/api/run':
                     msg = live.start_assembly(str(body.get('usd', '')), str(body.get('piece_colors', '')),
                                               int(body.get('start_step', 1)))
+                elif u.path == '/api/survey':
+                    msg = live.start_survey(str(body.get('usd', '')))
                 elif u.path == '/api/stop':
                     msg = live.stop_assembly()
                 else:
@@ -1054,6 +1115,13 @@ def make_handler(repo_root: str, default_usd: str | None = None, live: LiveBridg
                     return self._send(404, str(e).encode('utf-8'), 'text/plain')
                 ext = os.path.splitext(full)[1].lower()
                 return self._send(200, body, twin_model.CONTENT_TYPES.get(ext, 'application/octet-stream'))
+            if u.path.startswith('/api/scan/'):
+                name = os.path.basename(u.path)
+                fp = os.path.join(SCAN_DIR, name)
+                if not (name.startswith('vista_') and name.endswith('.jpg') and os.path.isfile(fp)):
+                    return self._send(404, b'no existe', 'text/plain')
+                with open(fp, 'rb') as f:
+                    return self._send(200, f.read(), 'image/jpeg')
             if u.path == '/api/live':
                 if live is None:
                     return self._send(404, b'{"error": "servidor sin --live"}', 'application/json')
