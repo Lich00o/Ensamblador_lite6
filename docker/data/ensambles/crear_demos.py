@@ -66,4 +66,4 @@ print(ensamble(f'{d}/demo3_esquina.usda', {
     'esquina_verde': ('verde', (0, 0, H)),
     'brazo_x_celeste': ('celeste', (P, 0, H)),
     'brazo_y_amarillo': ('amarillo', (0, P, H)),
-}, []))
+}, [('esquina_verde', 'brazo_x_celeste'), ('esquina_verde', 'brazo_y_amarillo')]))   # uniones de costado
