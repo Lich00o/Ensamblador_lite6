@@ -264,9 +264,31 @@ function resize() {
   draw();
 }
 window.addEventListener('resize', resize);
-cv.addEventListener('mousedown', e => { dragging = true; lx = e.clientX; ly = e.clientY; });
-window.addEventListener('mouseup', () => dragging = false);
+// Pantalla -> punto de la mesa (z) en la vista 2D: inversa de project()
+function unproject2d(sx, sy, z) {
+  const r = cv.getBoundingClientRect();
+  const f = Math.min(r.width, r.height) * 1.15;
+  const u = (sx - r.left - r.width / 2) / f, v = -(sy - r.top - r.height / 2) / f;
+  const cyw = Math.cos(camYaw), syw = Math.sin(camYaw), cp = Math.cos(camPitch), sp = Math.sin(camPitch);
+  const R = [-syw, cyw, 0], U = [-cyw * sp, -syw * sp, cp], B = [cyw * cp, syw * cp, sp];
+  const dir = [0, 1, 2].map(i => u * R[i] + v * U[i] - B[i]);
+  if (Math.abs(dir[2]) < 1e-6) return null;
+  const t = (z - camTarget[2] - camDist * B[2]) / dir[2];
+  if (t <= 0) return null;
+  return [camTarget[0] + camDist * B[0] + t * dir[0], camTarget[1] + camDist * B[1] + t * dir[1]];
+}
+cv.addEventListener('mousedown', e => {
+  if (zoneDragStart(unproject2d(e.clientX, e.clientY, (sim && sim.table_z) || 0))) return;
+  dragging = true; lx = e.clientX; ly = e.clientY;
+});
+cv.addEventListener('mousemove', e => {
+  if (zoneDrag) return;
+  const p = unproject2d(e.clientX, e.clientY, (sim && sim.table_z) || 0);
+  cv.style.cursor = zoneHit(p) ? 'move' : '';
+});
+window.addEventListener('mouseup', () => { dragging = false; if (zoneDrag && !window.use3d) zoneDragEnd(); });
 window.addEventListener('mousemove', e => {
+  if (zoneDrag && !window.use3d) { zoneDragMove(unproject2d(e.clientX, e.clientY, (sim && sim.table_z) || 0)); return; }
   if (!dragging) return;
   camYaw -= (e.clientX - lx) * 0.008;
   camPitch = Math.max(0.08, Math.min(1.52, camPitch + (e.clientY - ly) * 0.008));
@@ -398,6 +420,11 @@ function draw() {
     const fade = c.age_s != null && c.age_s > 20 ? 0.5 : 1;   // visto hace rato (fuera de la vista actual)
     polys = polys.concat(boxFaces([c.x, c.y, tz + s / 2], [s, s, s], col, (c.confident ? 0.75 : 0.35) * fade, out));
   });
+  const gh = zoneGhost();
+  if (gh) {
+    drawCircleZ(gh.center[0], gh.center[1], tz, 0.065, '#f472b6', 2, [5, 4]);
+    gh.targets.forEach((t, i) => polys = polys.concat(boxFaces(t, sim.parts[i].size, [0.96, 0.45, 0.71], 0.25, '#f472b6')));
+  }
   // huella de la cámara en la mesa (lo que se está viendo ahora; NO es la zona de trabajo)
   if (fr.footprint) {
     const F = fr.footprint;
@@ -582,6 +609,40 @@ document.querySelectorAll('.zn').forEach(b => b.onclick = () => {
   zoneInputs(runOrigin);
 });
 document.getElementById('zReset').onclick = () => { runOrigin = null; liveKey = ''; };
+// Arrastre de la zona de armado con el mouse (2D y 3D): se agarra cerca de su centro
+let zoneDrag = null, twRunning = false;
+function zoneCenter() { return runOrigin ? runOrigin.xy : (sim && sim.origin_xy); }
+function zoneHit(p) {
+  const c = zoneCenter();
+  return !!(live && !twRunning && sim && p && c && Math.hypot(p[0] - c[0], p[1] - c[1]) < 0.07);
+}
+function zoneDragStart(p) {
+  if (!zoneHit(p)) return false;
+  const c = zoneCenter();
+  zoneDrag = { off: [c[0] - p[0], c[1] - p[1]], xy: c.slice() };
+  return true;
+}
+function zoneDragMove(p) {
+  if (!zoneDrag || !p) return;
+  const q = v => Math.round(v / 0.005) * 0.005;                  // pasos de 5 mm
+  let xy = [q(p[0] + zoneDrag.off[0]), q(p[1] + zoneDrag.off[1])];
+  const r = Math.hypot(...xy);
+  if (r > 0.45) xy = xy.map(v => v * 0.45 / r);
+  zoneDrag.xy = xy;
+  zoneInputs({ xy, yaw: runOrigin ? runOrigin.yaw : parseFloat(document.getElementById('zyaw').value) || 0 });
+  draw();
+}
+function zoneDragEnd() {
+  if (!zoneDrag) return;
+  runOrigin = { xy: zoneDrag.xy, yaw: parseFloat(document.getElementById('zyaw').value) || 0 };
+  zoneDrag = null; liveKey = '';
+}
+// Destinos desplazados mientras se arrastra (vista previa antes de recargar el plan)
+function zoneGhost() {
+  if (!zoneDrag || !sim) return null;
+  const d = [zoneDrag.xy[0] - sim.origin_xy[0], zoneDrag.xy[1] - sim.origin_xy[1]];
+  return { center: zoneDrag.xy, targets: sim.parts.map(pm => [pm.target_center[0] + d[0], pm.target_center[1] + d[1], pm.target_center[2]]) };
+}
 // Cubos del mapa que caen en la zona de armado (destinos ± media arista + 4 cm, como el ejecutor)
 function zoneConflicts(inventory) {
   if (!sim || !sim.parts.length) return [];
@@ -645,6 +706,7 @@ async function pollLive() {
                                       !placedXY.some(p => Math.hypot(p[0] - c.x, p[1] - c.y) < 0.02) &&
                                       !(tw.carried && d.tcp && Math.hypot(d.tcp[0] - c.x, d.tcp[1] - c.y) < 0.03));
     const ai = sim.parts.findIndex(pm => pm.name === tw.active);
+    twRunning = !!tw.running;
     const clash = tw.running ? [] : zoneConflicts(inventory);
     document.getElementById('zoneWarn').innerHTML = clash.length
       ? `<div class="warn">⚠ ${clash.length} cubo(s) dentro de la zona de armado: ` +
@@ -792,6 +854,25 @@ const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(1.2, 2.0
 const fill = new THREE.DirectionalLight(0xffffff, 0.5); fill.position.set(-1, 0.8, -1.2); scene.add(fill);
 
 const world = new THREE.Group(); world.rotation.x = -Math.PI / 2; scene.add(world);   // marco link_base
+// Mouse -> punto de la mesa (ROS x, y) en la vista 3D
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), hit = new THREE.Vector3();
+function pick3d(e) {
+  const r = renderer.domElement.getBoundingClientRect();
+  ndc.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const tz = (window.sim3dTz || 0);
+  return ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -tz), hit) ? [hit.x, -hit.z] : null;
+}
+// en captura sobre el contenedor: decide antes que OrbitControls si el arrastre mueve la zona
+renderer.domElement.parentElement.addEventListener('pointerdown', e => {
+  if (e.target !== renderer.domElement) return;
+  if (zoneDragStart(pick3d(e))) { controls.enabled = false; e.stopPropagation(); }
+}, true);
+renderer.domElement.addEventListener('pointermove', e => {
+  if (zoneDrag) { zoneDragMove(pick3d(e)); return; }
+  renderer.domElement.style.cursor = zoneHit(pick3d(e)) ? 'move' : '';
+});
+window.addEventListener('pointerup', () => { if (zoneDrag && window.use3d) { zoneDragEnd(); controls.enabled = true; } });
 const table = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 1.0),
   new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.95 }));
 table.position.set(0.2, 0, -0.0005); world.add(table);
@@ -860,6 +941,7 @@ function clearDyn() {
 
 window.draw3d = function (sim, fr) {
   const tz = sim.table_z || 0;
+  window.sim3dTz = tz;
   clearDyn();
   circle(0, 0, tz + 0.001, sim.reach_m, 0x38bdf8, true);
   if (sim.pick_area) polyline(sectorPts(sim.pick_area, tz + 0.001), 0xf59e0b, false, true);
@@ -889,6 +971,11 @@ window.draw3d = function (sim, fr) {
     fr.q_deg.forEach((d, i) => robot.setJointValue('joint' + (i + 1), d * Math.PI / 180));
   } else {
     polyline(fr.links, 0xe2e8f0);
+  }
+  const gh = zoneGhost();
+  if (gh) {
+    circle(gh.center[0], gh.center[1], tz + 0.003, 0.065, 0xf472b6, true);
+    gh.targets.forEach((t, i) => box(t, sim.parts[i].size, [0.96, 0.45, 0.71], 0.35, 0xf472b6));
   }
   // punta de la ventosa: verde con vacío
   const tcp = new THREE.Mesh(new THREE.SphereGeometry(0.006, 16, 12),
