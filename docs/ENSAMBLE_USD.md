@@ -26,11 +26,14 @@ montado en el contenedor).
 ## Flujo del ejecutor
 
 1. Valida USD + factibilidad + IK de todas las colocaciones. Con `dry_run:=true` termina aquí.
-2. **Vista aérea** (`survey_view_m` 0.45 → la IK alcanza 0.425 m sobre la zona `recogida`, área 45×45 cm):
-   inventario de todos los cubos de la mesa con posición, color y alto aproximado, aunque estén fuera de
-   la vista de la zona. Segmenta **por cada color por separado** (si no, un cubo pegado a la cinta verde se
-   funde con ella). Excluye lo que ya está sobre un destino y lo que queda fuera de alcance. Guarda la
-   imagen anotada en `/tmp/assembly_look.jpg`. Si no ve nada, usa la vista de la zona `recogida`.
+2. **Barrido aéreo del área de trabajo** (ya no hay zona de recogida con ArUco: los cubos pueden estar
+   en cualquier parte del área). Área = sector de anillo `pick_area_r_m` [0.15, 0.42] m ×
+   `pick_area_deg` [-90, 90]°. Al llegar `camera_info` el nodo planifica una vez (~10 s, en segundo
+   plano) pocas vistas que cubren el 100% del área con la huella real de la foto (6-7 vistas a
+   0.40-0.45 m). Inventario de todos los cubos con posición, color y alto aproximado. Segmenta **por
+   cada color por separado** (si no, un cubo pegado a la cinta verde se funde con ella). Un cubo visto
+   en dos fotos se queda con la más centrada. Excluye la **zona de ensamble** (fija: destinos ±
+   `assembly_keepout_m`), lo ya colocado y lo fuera del área. Imagen anotada: `/tmp/assembly_look.jpg`.
 3. Por pieza: elige el cubo del color pedido identificado desde arriba (tono a ≤ `hue_tol` y silueta a
    ≤ `conf_residual_px`); si no hay, visita los de color dudoso. De cerca (`near_view_m`) confirma el
    color. Si no coincide, el cubo queda con su color real para otra pieza; si falla con el color pedido
@@ -52,7 +55,10 @@ ros2 service call /assembly_executor/assemble std_srvs/srv/Trigger {}
 |---|---|---|
 | `piece_colors` | `''` | `pieza:color,...`; vacío = displayColor del USD o cualquiera. Colores: rojo, naranja, amarillo, verde, celeste (alias cian), azul, morado, rosa |
 | `assembly_origin_xy` / `_yaw_deg` | `[0.30, -0.10]` / 0 | dónde se arma |
-| `survey_view_m`, `survey_offset_xy`, `survey_search_m` | 0.45, `[0,0]`, `[0.45,0.45]` | vista aérea |
+| `survey_view_m` | 0.45 | altura máx. de las vistas del barrido (baja hasta `wide_view_m` si no hay IK) |
+| `pick_area_r_m`, `pick_area_deg` | `[0.15, 0.42]`, `[-90, 90]` | área de trabajo donde se buscan cubos |
+| `scan_edge_m`, `assembly_keepout_m` | 0.03, 0.04 | borde de foto no confiable; margen de la zona de ensamble |
+| `home_xy` | `[0.28, 0.0]` | vista de reposo (cámara a `wide_view_m`) |
 | `conf_residual_px`, `hue_tol` | 6.0, 10.0 | exigencia para identificar desde arriba |
 | `confirm_height` | `false` | exigir alto = múltiplo de la arista (solo con un alto confiable, p. ej. profundidad) |
 | `xy_correction` | `false` | aplica `xy_correction.yaml` (medida en x 255–347, y −71..80 mm; fuera extrapola) |

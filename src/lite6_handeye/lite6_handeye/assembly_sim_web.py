@@ -282,6 +282,14 @@ function drawLine3D(a, b, stroke, width = 1.5, dash = []) {
   ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y); ctx.stroke(); ctx.restore();
 }
 
+// Área de trabajo (sector de anillo alrededor de la base) donde pueden estar los cubos
+function sectorPts(pa, z) {
+  const [r0, r1] = pa.r_m, [a0, a1] = pa.deg.map(d => d * Math.PI / 180), pts = [];
+  for (let i = 0; i <= 48; i++) { const a = a0 + (a1 - a0) * i / 48; pts.push([r1 * Math.cos(a), r1 * Math.sin(a), z]); }
+  for (let i = 48; i >= 0; i--) { const a = a0 + (a1 - a0) * i / 48; pts.push([r0 * Math.cos(a), r0 * Math.sin(a), z]); }
+  return pts;
+}
+
 function drawCircleZ(cx, cy, z, rad, stroke, width = 1.2, dash = []) {
   ctx.save(); ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.setLineDash(dash);
   ctx.beginPath();
@@ -329,13 +337,20 @@ function draw() {
 
   // Alcance útil 420 mm + zonas
   drawCircleZ(0, 0, tz, sim.reach_m, 'rgba(56,189,248,0.28)', 1.2, [6, 5]);
-  drawCircleZ(sim.pickup_xy[0], sim.pickup_xy[1], tz, 0.075, 'rgba(245,158,11,0.65)', 1.5);
+  let lblPickXY = [sim.pickup_xy[0], sim.pickup_xy[1] + 0.09], lblPickTxt = 'ZONA RECOGIDA';
+  if (sim.pick_area) {
+    const pts = sectorPts(sim.pick_area, tz).map(p => project(p));
+    ctx.save(); ctx.strokeStyle = 'rgba(245,158,11,0.65)'; ctx.lineWidth = 1.5; ctx.beginPath();
+    pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath(); ctx.stroke(); ctx.restore();
+    const am = (sim.pick_area.deg[0] + sim.pick_area.deg[1]) / 2 * Math.PI / 180 + 0.5, rm = sim.pick_area.r_m[1] - 0.03;
+    lblPickXY = [rm * Math.cos(am), rm * Math.sin(am)]; lblPickTxt = 'ÁREA DE RECOGIDA';
+  } else drawCircleZ(sim.pickup_xy[0], sim.pickup_xy[1], tz, 0.075, 'rgba(245,158,11,0.65)', 1.5);
   drawCircleZ(sim.origin_xy[0], sim.origin_xy[1], tz, 0.065, 'rgba(56,189,248,0.75)', 1.5);
 
-  const lblPick = project([sim.pickup_xy[0], sim.pickup_xy[1] + 0.09, tz]);
+  const lblPick = project([lblPickXY[0], lblPickXY[1], tz]);
   const lblAsm = project([sim.origin_xy[0], sim.origin_xy[1] - 0.085, tz]);
   ctx.font = '11px system-ui'; ctx.textAlign = 'center';
-  ctx.fillStyle = '#fbbf24'; ctx.fillText('ZONA RECOGIDA', lblPick.x, lblPick.y);
+  ctx.fillStyle = '#fbbf24'; ctx.fillText(lblPickTxt, lblPick.x, lblPick.y);
   ctx.fillStyle = '#38bdf8'; ctx.fillText('ZONA ENSAMBLE', lblAsm.x, lblAsm.y);
 
   // Ejes en la base del robot
@@ -554,6 +569,7 @@ async function pollLive() {
     info.textContent = `joints ${d.js_age.toFixed(1)} s · ejecutor ${tw.running ? 'EN CURSO' : (d.twin_age == null ? 'sin datos' : 'detenido')}`
       + (d.cam ? ` · cámara: ${d.cam.status}${d.cam.age_s != null ? ` (mapa hace ${d.cam.age_s} s)` : ''}` : '');
     if (!sim) return;
+    sim.pick_area = tw.pick_area || { r_m: [0.15, 0.42], deg: [-90, 90] };
     const tz = sim.table_z || 0, P = tw.parts || {};
     const parts = sim.parts.map((pm, i) => {
       const t = P[pm.name] || {};
@@ -754,7 +770,8 @@ window.draw3d = function (sim, fr) {
   const tz = sim.table_z || 0;
   clearDyn();
   circle(0, 0, tz + 0.001, sim.reach_m, 0x38bdf8, true);
-  circle(sim.pickup_xy[0], sim.pickup_xy[1], tz + 0.001, 0.075, 0xf59e0b);
+  if (sim.pick_area) polyline(sectorPts(sim.pick_area, tz + 0.001), 0xf59e0b, false, true);
+  else circle(sim.pickup_xy[0], sim.pickup_xy[1], tz + 0.001, 0.075, 0xf59e0b);
   circle(sim.origin_xy[0], sim.origin_xy[1], tz + 0.001, 0.065, 0x38bdf8);
   sim.parts.forEach((pm, i) => {
     const ps = fr.parts[i];

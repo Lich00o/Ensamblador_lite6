@@ -1,9 +1,9 @@
 """Inventario de cubos desde una vista aérea alta de la mesa (sin ROS, testeable).
 
-Problema: desde la vista de la zona `recogida` (cámara a ~0.20-0.30 m) los cubos que quedaron fuera de
-ese campo visual no se ven. Solución: al iniciar el ensamble el brazo sube la cámara (`survey_view_m`,
-~0.45 m) y mira un área grande de la mesa. De esa foto sale un inventario: posición, tono (color) y
-alto aproximado de cada cubo. Después, por cada pieza del USD:
+Los cubos pueden estar en cualquier parte del área de trabajo del robot (sector de anillo alrededor
+de la base, `in_pick_area`), no en una zona marcada. Al iniciar el ensamble el brazo barre esa área
+con pocas vistas aéreas que cubren toda el área (`greedy_cover` sobre la huella real de la cámara). De esas fotos sale un inventario: posición, tono (color)
+y alto aproximado de cada cubo. La zona de ensamble es fija y se excluye. Después, por cada pieza:
 
   1. Se elige un candidato del inventario. Si desde arriba el color ya se identificó con poco error
      (`confident`), se elige directo el cubo del color pedido. Si no, se visitan los cubos de color
@@ -82,28 +82,104 @@ def want_color(step_name: str, step_rgb, piece_colors: dict[str, str]) -> str | 
     return rgb_to_color(step_rgb)
 
 
-def dedupe(found: list[dict], size: float) -> list[dict]:
+def dedupe(found: list[dict], size: float, key: str = 'residual_px') -> list[dict]:
     """Une detecciones repetidas del mismo cubo (al segmentar por cada color, clases vecinas como rojo y
-    naranja ven el mismo cubo): se queda con la de menor residuo."""
+    naranja ven el mismo cubo; o dos vistas del barrido): se queda con la de menor `key`."""
     out = []
-    for f in sorted(found, key=lambda d: d['residual_px']):
+    for f in sorted(found, key=lambda d: d[key]):
         if all(np.hypot(f['x'] - o['x'], f['y'] - o['y']) >= size * 0.7 for o in out):
             out.append(f)
     return out
 
 
+def in_pick_area(x: float, y: float, r_lim, deg_lim) -> bool:
+    """¿(x, y) está en el área de trabajo del robot? Sector de anillo centrado en la base:
+    r_lim = [r_min, r_max] (m), deg_lim = [ángulo_min, ángulo_max] (grados, atan2(y, x))."""
+    r = float(np.hypot(x, y))
+    a = float(np.degrees(np.arctan2(y, x)))
+    return r_lim[0] <= r <= r_lim[1] and deg_lim[0] <= a <= deg_lim[1]
+
+
+def in_box(x: float, y: float, box) -> bool:
+    """box = (x_min, y_min, x_max, y_max) en m."""
+    return box is not None and box[0] <= x <= box[2] and box[1] <= y <= box[3]
+
+
+def points_in_poly(pts, poly) -> np.ndarray:
+    """Máscara de los puntos (N x 2) dentro del polígono (M x 2), por cruce de rayos."""
+    pts, poly = np.asarray(pts, float), np.asarray(poly, float)
+    x, y = pts[:, 0], pts[:, 1]
+    inside = np.zeros(len(pts), bool)
+    for (x1, y1), (x2, y2) in zip(poly, np.roll(poly, -1, axis=0)):
+        cross = (y1 > y) != (y2 > y)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            xi = x1 + (y - y1) * (x2 - x1) / (y2 - y1)
+        inside ^= cross & (x < xi)
+    return inside
+
+
+def area_samples(r_lim, deg_lim, spacing: float = 0.02, exclude_box=None) -> np.ndarray:
+    """Puntos de muestra (grilla de `spacing`) del área de trabajo, sin la zona de ensamble."""
+    r1 = float(r_lim[1])
+    g = np.arange(-r1, r1 + 1e-9, spacing)
+    pts = [(x, y) for x in g for y in g if in_pick_area(x, y, r_lim, deg_lim) and not in_box(x, y, exclude_box)]
+    return np.array(pts, float).reshape(-1, 2)
+
+
+def scan_candidates(r_lim, deg_lim, spacing: float = 0.07, margin: float = 0.08) -> list[np.ndarray]:
+    """Centros posibles de vista: grilla sobre el área ampliada en `margin` (la foto ve alrededor)."""
+    r0, r1 = max(0.0, float(r_lim[0]) - margin), float(r_lim[1]) + margin
+    d0, d1 = float(deg_lim[0]) - 15.0, float(deg_lim[1]) + 15.0
+    g = np.arange(-r1, r1 + 1e-9, spacing)
+    return [np.array([x, y]) for x in g for y in g if in_pick_area(x, y, [r0, r1], [d0, d1])]
+
+
+def greedy_cover(samples, polys, min_gain: int = 1) -> tuple[list[int], np.ndarray]:
+    """Elige pocas vistas que cubran los puntos: en cada paso la que cubre más puntos aún no vistos.
+    polys: huella de cada vista candidata en la mesa. Devuelve (índices elegidos, máscara cubierta)."""
+    masks = [points_in_poly(samples, p) for p in polys]
+    covered = np.zeros(len(samples), bool)
+    chosen = []
+    while True:
+        gains = [int(np.sum(m & ~covered)) for m in masks]
+        if not gains:
+            break
+        i = int(np.argmax(gains))
+        if gains[i] < min_gain:
+            break
+        chosen.append(i)
+        covered |= masks[i]
+    return chosen, covered
+
+
+def order_tour(points, start) -> list[int]:
+    """Orden de visita por vecino más cercano desde `start` (menos recorrido del brazo)."""
+    left = list(range(len(points)))
+    cur, out = np.asarray(start, float), []
+    while left:
+        j = min(left, key=lambda k: np.hypot(*(np.asarray(points[k]) - cur)))
+        out.append(j)
+        left.remove(j)
+        cur = np.asarray(points[j], float)
+    return out
+
+
 def build_inventory(found: list[dict], hues: list[float | None], size: float, reach_m: float,
-                    exclude_xy=(), conf_residual_px: float = 6.0, hue_tol: float = 10.0) -> list[dict]:
+                    exclude_xy=(), conf_residual_px: float = 6.0, hue_tol: float = 10.0,
+                    exclude_box=None) -> list[dict]:
     """Inventario desde la vista aérea.
 
     found: detecciones de `piece_detector.detect_cubes_diff` (x, y, yaw, residual_px, height).
     hues: tono medido en el centro de cada detección (None si no se pudo).
     exclude_xy: destinos del ensamble; lo que esté encima de uno se considera ya colocado.
+    exclude_box: zona de ensamble (x_min, y_min, x_max, y_max); lo que esté dentro no se recoge.
     Cada ítem: color (None si dudoso), confident, layers (cubos apilados estimados), reachable.
     """
     inv = []
     for f, hue in zip(found, hues):
         if any(np.hypot(f['x'] - ex[0], f['y'] - ex[1]) < size for ex in exclude_xy):
+            continue
+        if in_box(f['x'], f['y'], exclude_box):
             continue
         name, d = hue_to_color(hue)
         confident = name is not None and d <= hue_tol and f['residual_px'] <= conf_residual_px
@@ -124,19 +200,19 @@ def build_inventory(found: list[dict], hues: list[float | None], size: float, re
 W_SIZE_PER_MM = 1.0       # cada mm de diferencia entre la arista estimada y la nominal
 W_RESIDUAL_PER_PX = 0.5   # cada px de residuo de silueta (cubo inclinado, montado o deformado)
 W_CROWDED = 3.0           # vecino a menos de CROWD_GAP_M (se segmenta peor y se agarra peor)
-W_DIST_PER_CM = 0.2       # cada cm desde el centro de recogida (desempata por trayecto)
+W_DIST_PER_CM = 0.2       # cada cm hasta la zona de ensamble (desempata por trayecto)
 CROWD_GAP_M = 0.015
 
 
-def score(c: dict, inv: list[dict], size: float, zone_c) -> tuple[float, dict]:
+def score(c: dict, inv: list[dict], size: float, ref_xy) -> tuple[float, dict]:
     """Puntaje de un candidato (menor = mejor) y su detalle, para elegir entre cubos del mismo color.
 
     Criterios, de mayor a menor peso: arista más parecida a la nominal, silueta que calza mejor (cubo bien
-    apoyado), separado de los vecinos y más cerca de la zona de recogida."""
+    apoyado), separado de los vecinos y más cerca de la zona de ensamble (`ref_xy`)."""
     size_mm = abs(c.get('edge_m', size) - size) * 1000.0
     gaps = [np.hypot(c['x'] - o['x'], c['y'] - o['y']) - size for o in inv if o is not c]
     crowded = bool(gaps) and min(gaps) < CROWD_GAP_M
-    dist_cm = np.hypot(c['x'] - zone_c[0], c['y'] - zone_c[1]) * 100.0
+    dist_cm = np.hypot(c['x'] - ref_xy[0], c['y'] - ref_xy[1]) * 100.0
     parts = {
         'arista_mm': round(size_mm, 1),
         'residuo_px': round(c['residual_px'], 1),
@@ -148,7 +224,7 @@ def score(c: dict, inv: list[dict], size: float, zone_c) -> tuple[float, dict]:
     return float(total), parts
 
 
-def pick_candidate(inv: list[dict], want: str | None, zone_c, size: float = 0.030) -> dict | None:
+def pick_candidate(inv: list[dict], want: str | None, ref_xy, size: float = 0.030) -> dict | None:
     """Siguiente cubo a visitar para una pieza de color `want` (None = cualquiera).
 
     Grupos en orden: (1) identificados desde arriba con el color pedido; (2) de color dudoso (se confirma
@@ -159,7 +235,7 @@ def pick_candidate(inv: list[dict], want: str | None, zone_c, size: float = 0.03
     def best(cs):
         if not cs:
             return None
-        ranked = sorted(((score(c, inv, size, zone_c), c) for c in cs), key=lambda t: t[0][0])
+        ranked = sorted(((score(c, inv, size, ref_xy), c) for c in cs), key=lambda t: t[0][0])
         (tot, parts), c = ranked[0]
         c['why'] = f'mejor de {len(cs)}: puntaje {tot:.1f} {parts}' if len(cs) > 1 else ''
         return c

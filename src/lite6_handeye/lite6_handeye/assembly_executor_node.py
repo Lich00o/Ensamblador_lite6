@@ -3,9 +3,10 @@
 Flujo (servicio ~/assemble, std_srvs/Trigger):
   1. Lee el archivo USD (`usd_path`), valida coherencia, factibilidad con ventosa y la cinemática
      inversa continua (IK) de TODAS las colocaciones ANTES de mover el brazo.
-  2. Vista aérea inicial (`survey_view_m`, más alta que la vista de la zona): inventario de los cubos
-     de la mesa con posición, color y alto (`cube_survey`), aunque estén fuera del campo visual de la
-     vista de la zona `recogida`. Si desde arriba no se ve ninguno, usa la vista de la zona.
+  2. Barrido aéreo del área de trabajo (`pick_area_r_m`, `pick_area_deg`): varias vistas a
+     `survey_view_m` (o más bajo si no hay IK), elegidas para cubrir el área con la huella real de la foto. Inventario de los cubos con
+     posición, color y alto (`cube_survey`). Los cubos pueden estar en cualquier parte del área: no hay
+     zona de recogida marcada. La zona de ensamble es fija y lo que está en ella no se recoge.
   3. Por cada pieza del plan (`assembly_exec.build_steps`):
      - Elige un cubo del inventario: el del color pedido (`piece_colors` o displayColor del USD) si
        desde arriba se identificó con poco error; si no, visita los de color dudoso.
@@ -46,6 +47,7 @@ from trajectory_msgs.msg import JointTrajectoryPoint
 from lite6_handeye import assembly_exec as aex
 from lite6_handeye import calib_io
 from lite6_handeye import cube_survey as cs
+from lite6_handeye import cube_watch as cw
 from lite6_handeye import pick_place as pp
 from lite6_handeye import piece_detector as det
 from lite6_handeye.image_conv import image_to_numpy, to_bgr
@@ -74,11 +76,9 @@ class AssemblyExecutorNode(Node):
         d('reach_m', 0.42)
         d('near_view_m', 0.18)
         d('wide_view_m', 0.30)
-        d('min_saturation', 70)
         d('wide_min_saturation', 120)
         d('max_residual_px', 8.0)
         d('near_max_residual_px', 12.0)       # de cerca, con alto fijo: cubos de 27-29 mm dan ~8-10 px
-        d('search_size_m', [0.50, 0.50])
         d('joint_vel', 0.3)
         d('lin_speed', 0.02)
         d('dry_run', False)
@@ -89,8 +89,11 @@ class AssemblyExecutorNode(Node):
         d('survey_only', False)                # solo vista aérea + inventario, sin agarrar nada
         # Vista aérea inicial (inventario de cubos de la mesa)
         d('survey_view_m', 0.45)              # altura de la cámara sobre la mesa; si no hay IK baja de a 2.5 cm
-        d('survey_offset_xy', [0.0, 0.0])     # desplazamiento del centro de la vista respecto de recogida (m)
-        d('survey_search_m', [0.45, 0.45])    # área de mesa analizada en la vista aérea (m)
+        d('pick_area_r_m', [0.15, 0.42])      # área de trabajo: radio mín./máx. desde la base (m)
+        d('pick_area_deg', [-90.0, 90.0])     # área de trabajo: ángulo mín./máx. atan2(y, x) (grados)
+        d('scan_edge_m', 0.03)                # borde de cada foto que no cuenta como visto (cubos cortados)
+        d('assembly_keepout_m', 0.04)         # margen alrededor de los destinos: ahí no se recoge
+        d('home_xy', [0.28, 0.0])             # vista de reposo (cámara a wide_view_m sobre este punto)
         d('piece_colors', '')                 # 'cubo_izq:rojo,cubo_der:azul' (vacío: color del USD o cualquiera)
         d('conf_residual_px', 6.0)            # ajuste de silueta máx. para identificar color desde arriba
         d('hue_tol', 10.0)                    # distancia de tono máx. (0-179) para identificar desde arriba
@@ -104,34 +107,18 @@ class AssemblyExecutorNode(Node):
         self.size = float(P('piece_size_m'))
 
         D = P('data_dir')
-        z = yaml.safe_load(open(D + 'zonas.yaml'))['recogida']
-        self.zone_c = np.array(z['centro_mm'], dtype=float) / 1000.0
-        self.q_obs = np.array(z['observacion']['q_rad'], dtype=float)
-        self.ref = cv2.imread(D + z['observacion']['imagen_ref'])
-        dz = float(P('wide_view_m')) - float(z['observacion']['altura_m'])
-        self.use_ref = abs(dz) < 1e-3
-        T_view = pp.lite6_fk(self.q_obs)
-        T_view[2, 3] += dz
-        q_view, ok = pp.lite6_ik_6dof(T_view, self.q_obs)
-        if not ok or not pp.within_limits(q_view):
-            raise RuntimeError(f'sin IK para la vista general a {P("wide_view_m"):.2f} m')
-        self.q_view = self.q_obs if self.use_ref else q_view
+        self.X = calib_io.tf_dict_to_T(calib_io.load_result(D + 'lite6_zed_calib.yaml')['eef_to_optical'])
+        self.r_lim = [float(v) for v in P('pick_area_r_m')]
+        self.deg_lim = [float(v) for v in P('pick_area_deg')]
+        home = np.array(P('home_xy'), dtype=float)
+        self.Q_HOME_XY = home
+        self.q_view, _ = self.view_q(home, [float(P('wide_view_m'))])
+        if self.q_view is None:
+            raise RuntimeError(f'sin IK para la vista de reposo sobre {home} a {P("wide_view_m"):.2f} m')
         self.piece_colors = cs.parse_piece_colors(str(P('piece_colors')))
         self.xy_corr = yaml.safe_load(open(D + 'xy_correction.yaml')) if P('xy_correction') else None
-        self.survey_c = self.zone_c + np.array(P('survey_offset_xy'), dtype=float)
-        self.q_survey, self.survey_h = None, None
-        h = float(P('survey_view_m'))
-        while h > float(P('wide_view_m')) + 1e-6:
-            T_s = pp.lite6_fk(self.q_obs)
-            T_s[:3, 3] += np.r_[self.survey_c - self.zone_c, h - float(z['observacion']['altura_m'])]
-            q_s, ok = pp.lite6_ik_6dof(T_s, self.q_obs)
-            if ok and pp.within_limits(q_s):
-                self.q_survey, self.survey_h = q_s, h
-                break
-            h -= 0.025
-        if self.q_survey is None:
-            self.get_logger().warn('sin IK para la vista aérea: se usa solo la vista de la zona')
-        self.X = calib_io.tf_dict_to_T(calib_io.load_result(D + 'lite6_zed_calib.yaml')['eef_to_optical'])
+        self.scan_views, self.scan_key = None, None      # se planifica con camera_info (plan_scan)
+        self.scan_lock = threading.Lock()
 
         cb = ReentrantCallbackGroup()
         self.lock = threading.Lock()
@@ -157,14 +144,81 @@ class AssemblyExecutorNode(Node):
                      'carried': None, 'usd': str(self.P('usd_path')),
                      'origin_xy': [float(v) for v in self.P('assembly_origin_xy')],
                      'origin_yaw_deg': float(self.P('assembly_origin_yaw_deg')),
-                     'pickup_xy': [float(v) for v in self.zone_c], 'inventory': [], 'parts': {}, 'target': None,
+                     'pick_area': {'r_m': self.r_lim, 'deg': self.deg_lim}, 'inventory': [], 'parts': {}, 'target': None,
                      'errors': [], 'log': []}
         self.busy = False
         self.create_service(Trigger, '~/assemble', self._on_assemble, callback_group=cb)
         self.stop_req = False
         self.goal_handle = None
         self.create_service(Trigger, '~/stop', self._on_stop, callback_group=cb)
+        threading.Thread(target=self._plan_scan_bg, daemon=True).start()
         self.log('listo: llamar ~/assemble')
+
+    # Semilla de IK para vistas con herramienta vertical (antigua vista de recogida); joint1 y joint6
+    # se giran hacia el punto.
+    Q_SEED = np.array([0.658642, 0.598964, 1.357439, -0.000383, 0.760918, 0.65827])
+
+    def view_q(self, xy, heights):
+        """Articulaciones de la vista con la cámara sobre xy, a la primera altura con IK. (q, h) o (None, None)."""
+        yaw = float(np.arctan2(xy[1], xy[0]))
+        seed = self.Q_SEED.copy()
+        seed[0] += yaw - seed[0]
+        seed[5] += yaw - self.Q_SEED[0]
+        for h in heights:
+            T_eef = det.observe_eef_pose(xy, float(h), self.X, self.table_z, yaw)
+            q, ok = pp.lite6_ik_6dof(T_eef, seed)
+            if ok and pp.within_limits(q):
+                return q, float(h)
+        return None, None
+
+    def _plan_scan_bg(self):
+        """Planifica el barrido apenas llega camera_info (tarda ~10 s por las IK), sin bloquear un armado."""
+        while rclpy.ok() and self.info is None:
+            time.sleep(0.5)
+        if self.info is not None:
+            self.plan_scan(np.array(self.info.k).reshape(3, 3), np.array(self.info.d))
+
+    def plan_scan(self, K, Dd):
+        """Vistas del barrido: candidatas en grilla, cada una a la mayor altura con IK; se eligen pocas que
+        cubran el área de trabajo (huella real de la foto en la mesa) y se ordenan por recorrido.
+        Se calcula una vez por cámara (camera_info) y se reutiliza."""
+        with self.scan_lock:
+            key = K.tobytes()
+            if self.scan_key == key:
+                return
+            self._plan_scan(K, Dd)
+            self.scan_key = key
+
+    def _plan_scan(self, K, Dd):
+        w, h_img = int(self.info.width), int(self.info.height)
+        corners = [(0, 0), (w, 0), (w, h_img), (0, h_img)]
+        hs = np.arange(float(self.P('survey_view_m')), float(self.P('wide_view_m')) - 1e-6, -0.05)
+        cands, polys = [], []
+        for c in cs.scan_candidates(self.r_lim, self.deg_lim):
+            q_s, h = self.view_q(c, hs)
+            if q_s is None:
+                continue
+            T = pp.lite6_fk(q_s) @ self.X
+            fp = det.pixel_to_plane(corners, T, K, Dd, self.table_z + self.size)[:, :2]
+            cands.append((c, q_s, h))
+            polys.append(cw.shrink_poly([tuple(p) for p in fp], float(self.P('scan_edge_m'))))
+        samples = cs.area_samples(self.r_lim, self.deg_lim, 0.02)
+        chosen, covered = cs.greedy_cover(samples, polys)
+        order = cs.order_tour([cands[i][0] for i in chosen], self.Q_HOME_XY)
+        self.scan_views = [(cands[chosen[k]][0], cands[chosen[k]][1], cands[chosen[k]][2],
+                            np.array(polys[chosen[k]])) for k in order]
+        miss = samples[~covered]
+        self.log(f'barrido del área: {len(self.scan_views)} vistas cubren {100 * covered.mean():.0f}% del área '
+                 f'(r {self.r_lim} m, ángulo {self.deg_lim}°)'
+                 + (f'; sin cubrir (fuera de IK) cerca de ' + ', '.join(
+                     f'({1000 * p[0]:.0f}, {1000 * p[1]:.0f})' for p in miss[::max(1, len(miss) // 4)][:4])
+                    if len(miss) else ''))
+
+    def assembly_box(self, steps):
+        """Rectángulo de la zona de ensamble (destinos ± media arista + margen)."""
+        txy = np.array([s.target_xy for s in steps])
+        m = self.size / 2 + float(self.P('assembly_keepout_m'))
+        return (*(txy.min(axis=0) - m), *(txy.max(axis=0) + m))
 
     def log(self, s: str):
         self.get_logger().info(s)
@@ -394,25 +448,38 @@ class AssemblyExecutorNode(Node):
         return err
 
     def survey(self, K, Dd, steps, floor):
-        """Inventario de cubos: vista aérea; si no ve ninguno, la vista de la zona recogida."""
+        """Inventario de cubos: barre el área de trabajo con las vistas aéreas y une lo visto."""
         reach = float(self.P('reach_m'))
         excl = [s.target_xy for s in steps]
+        box = self.assembly_box(steps)
         res = float(self.P('max_residual_px')) * 2.0
+        self.plan_scan(K, Dd)
+        if not self.scan_views:
+            raise Abort('barrido del área: ninguna vista con IK')
         kw = dict(conf_residual_px=float(self.P('conf_residual_px')), hue_tol=float(self.P('hue_tol')))
-        if self.q_survey is not None:
-            found, hues = self.look(self.q_survey, floor, K, Dd, None, self.survey_c, self.P('survey_search_m'),
+        seen = []
+        inv = []
+        for i, (c, q_s, h, fp) in enumerate(self.scan_views):
+            self.check_stop()
+            lo, hi = fp.min(axis=0), fp.max(axis=0)
+            found, hues = self.look(q_s, floor, K, Dd, None, (lo + hi) / 2, list(hi - lo),
                                     int(self.P('wide_min_saturation')), res)
-            inv = cs.build_inventory(found, hues, self.size, reach, excl, **kw)
+            for f, hue in zip(found, hues):
+                if not cs.points_in_poly([[f['x'], f['y']]], fp)[0]:
+                    continue                           # en el borde de la foto: lo ve mejor otra vista
+                f['hue_meas'] = hue
+                # Si dos vistas ven el mismo cubo gana la más centrada (menos distorsión en el borde)
+                f['rank'] = f['residual_px'] + 10.0 * np.hypot(f['x'] - c[0], f['y'] - c[1]) / 0.15
+                seen.append(f)
+            seen = cs.dedupe(seen, self.size, key='rank')
+            inv = cs.build_inventory(seen, [f['hue_meas'] for f in seen], self.size, reach, excl,
+                                     exclude_box=box, **kw)
+            for it in inv:
+                it['reachable'] = it['reachable'] and cs.in_pick_area(it['x'], it['y'], self.r_lim, self.deg_lim)
             self.twin_inventory(inv)
-            self.log(f'vista aérea ({1000 * self.survey_h:.0f} mm): {cs.summary(inv)}')
-            if inv:
-                return inv
-        found, hues = self.look(self.q_view, floor, K, Dd, self.ref if self.use_ref else None, self.zone_c,
-                                self.P('search_size_m'),
-                                int(self.P('min_saturation') if self.use_ref else self.P('wide_min_saturation')), res)
-        inv = cs.build_inventory(found, hues, self.size, reach, excl, **kw)
-        self.twin_inventory(inv)
-        self.log(f'vista de la zona recogida: {cs.summary(inv)}')
+            self.log(f'barrido {i + 1}/{len(self.scan_views)} ({1000 * c[0]:.0f}, {1000 * c[1]:.0f}) mm '
+                     f'a {1000 * h:.0f} mm: {len(found)} detección(es)')
+        self.log(f'barrido del área: {cs.summary(inv)}')
         return inv
 
     def acquire(self, st, inv, K, Dd, steps, floor):
@@ -422,7 +489,7 @@ class AssemblyExecutorNode(Node):
             if inv is None or attempt == 1:
                 inv = self.survey(K, Dd, steps, floor)
             while True:
-                c = cs.pick_candidate(inv, want, self.zone_c, self.size)
+                c = cs.pick_candidate(inv, want, np.mean([s.target_xy for s in steps], axis=0), self.size)
                 if c is None:
                     break
                 how = 'identificado desde arriba' if c['confident'] else 'color dudoso, confirmo de cerca'
@@ -514,9 +581,10 @@ class AssemblyExecutorNode(Node):
         self.log(aex.format_plan(steps, warns, checked))
         for st in steps:
             self.log(f'  color pedido {st.name}: {cs.want_color(st.name, st.color, self.piece_colors) or "cualquiera"}')
-        if self.q_survey is not None:
-            self.log(f'vista aérea: cámara a {1000 * self.survey_h:.0f} mm sobre ({1000 * self.survey_c[0]:.0f}, '
-                     f'{1000 * self.survey_c[1]:.0f}) mm, área {self.P("survey_search_m")} m (IK OK)')
+        if self.info is not None:
+            self.plan_scan(np.array(self.info.k).reshape(3, 3), np.array(self.info.d))
+        else:
+            self.log('barrido del área: sin camera_info, no se planifica')
         if self.P('verify_place'):
             for st in steps:
                 yaw = float(np.arctan2(st.target_xy[1], st.target_xy[0]))
@@ -541,7 +609,7 @@ class AssemblyExecutorNode(Node):
             inv = self.survey(K, Dd, steps, floor)
             for st in steps:
                 want = cs.want_color(st.name, st.color, self.piece_colors)
-                c = cs.pick_candidate(inv, want, self.zone_c)
+                c = cs.pick_candidate(inv, want, np.mean([s.target_xy for s in steps], axis=0), self.size)
                 self.log(f'  {st.name} ({want or "cualquiera"}) -> '
                          + (f'({1000 * c["x"]:.0f}, {1000 * c["y"]:.0f}) mm '
                             f'{"identificado" if c["confident"] else "dudoso, se confirmaría de cerca"}'

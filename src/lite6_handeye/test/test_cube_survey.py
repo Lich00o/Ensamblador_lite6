@@ -173,3 +173,34 @@ def test_edge_estimate_synthetic():
         sil = det.cube_silhouette(pose, edge, T, K, D, 0.0)
         est = det.edge_estimate(sil, pose, S, T, K, D, 0.0, S)
         assert abs(est - edge) < 0.0015, (edge, est)
+
+
+def test_pick_area_greedy_cover_and_tour():
+    r, a = [0.15, 0.42], [-90.0, 90.0]
+    assert cs.in_pick_area(0.30, 0.0, r, a)
+    assert not cs.in_pick_area(0.10, 0.0, r, a)     # demasiado cerca de la base
+    assert not cs.in_pick_area(-0.30, 0.0, r, a)    # detrás del robot
+    sq = lambda cx, cy, h: [(cx - h, cy - h), (cx + h, cy - h), (cx + h, cy + h), (cx - h, cy + h)]  # noqa: E731
+    assert list(cs.points_in_poly([[0, 0], [0.2, 0]], sq(0, 0, 0.1))) == [True, False]
+    S = cs.area_samples(r, a, 0.02)
+    assert len(S) > 100 and all(cs.in_pick_area(x, y, r, a) for x, y in S)
+    cands = cs.scan_candidates(r, a)
+    polys = [sq(c[0], c[1], 0.12) for c in cands]   # huella de 24 cm
+    chosen, cov = cs.greedy_cover(S, polys)
+    assert cov.all() and len(chosen) <= 20       # con la huella real (≈0.5 x 0.3 m) salen 7
+    order = cs.order_tour([cands[i] for i in chosen], [0.28, 0.0])
+    assert sorted(order) == list(range(len(chosen)))
+
+
+def test_inventory_excludes_assembly_box():
+    found = [{'x': 0.30, 'y': -0.10, 'yaw': 0.0, 'residual_px': 2.0, 'height': 0.03},
+             {'x': 0.20, 'y': 0.25, 'yaw': 0.0, 'residual_px': 2.0, 'height': 0.03}]
+    inv = cs.build_inventory(found, [0.0, 0.0], 0.03, 0.42, exclude_box=(0.25, -0.15, 0.35, -0.05))
+    assert [(c['x'], c['y']) for c in inv] == [(0.20, 0.25)]
+
+
+def test_dedupe_custom_key():
+    a = {'x': 0.2, 'y': 0.2, 'residual_px': 1.0, 'rank': 9.0}
+    b = {'x': 0.201, 'y': 0.2, 'residual_px': 3.0, 'rank': 4.0}
+    assert cs.dedupe([a, b], 0.03, key='rank') == [b]
+    assert cs.dedupe([a, b], 0.03) == [a]
