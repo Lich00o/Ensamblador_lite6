@@ -187,8 +187,7 @@ class AssemblyExecutorNode(Node):
                 q, ok = pp.lite6_ik_6dof(T_eef, seed)
                 if ok:
                     # joint6 a ±180°: misma pose, sin dar una vuelta completa entre vistas (barre la cámara)
-                    q = q.copy()
-                    q[5] = (q[5] + np.pi) % (2 * np.pi) - np.pi
+                    q = pp.unwind(q, np.zeros(6))
                 if not ok or not pp.within_limits(q):
                     continue
                 if self.sc is not None and self.sc.clearance(q)[0] < min_clear:
@@ -329,6 +328,9 @@ class AssemblyExecutorNode(Node):
 
     def move_joint(self, q_dst: np.ndarray, floor: float):
         q0 = self.q()
+        bad = [f'J{j + 1}={np.degrees(q_dst[j]):.0f}°' for j, lim in pp.UNWIND_LIMITS.items() if abs(q_dst[j]) > lim + 1e-6]
+        if bad:
+            raise Abort('destino fuera del rango seguro para los cables de la muñeca: ' + ', '.join(bad))
         low = pp.min_tool_height(q0, q_dst, self.tcp, samples=60)
         if low < floor:
             raise Abort(f'el traslado bajaría la herramienta a {1000 * low:.0f} mm (mín. {1000 * floor:.0f})')
@@ -369,6 +371,7 @@ class AssemblyExecutorNode(Node):
         T_eef = pp.lite6_fk(self.q()).copy()
         T_eef[:3, 3] += np.array([x, y, self.table_z + float(self.P('near_view_m'))]) - (T_eef @ self.X)[:3, 3]
         q_t, ok = pp.lite6_ik_6dof(T_eef, self.q())
+        q_t = pp.unwind(q_t, self.q())
         if not ok or not pp.within_limits(q_t):
             raise Abort('sin IK para mirar la pieza de cerca')
         self.move_joint(q_t, floor)
@@ -451,6 +454,7 @@ class AssemblyExecutorNode(Node):
         yaw = float(np.arctan2(c[1], c[0]))
         T_eef = det.observe_eef_pose(c, float(self.P('verify_view_m')), self.X, self.table_z, yaw)
         q_v, ok = pp.lite6_ik_6dof(T_eef, self.q())
+        q_v = pp.unwind(q_v, self.q())
         if not ok or not pp.within_limits(q_v):
             self.log('zona de ensamble: sin IK para mirarla, no se revisa')
             return
@@ -469,6 +473,7 @@ class AssemblyExecutorNode(Node):
         yaw = float(np.arctan2(st.target_xy[1], st.target_xy[0]))
         T_eef = det.observe_eef_pose(st.target_xy, h, self.X, self.table_z, yaw)
         q_v, ok = pp.lite6_ik_6dof(T_eef, self.q())
+        q_v = pp.unwind(q_v, self.q())
         if not ok or not pp.within_limits(q_v):
             self.log(f'  verificación {st.name}: sin IK para mirar el destino')
             return None
@@ -661,6 +666,7 @@ class AssemblyExecutorNode(Node):
                 yaw = float(np.arctan2(st.target_xy[1], st.target_xy[0]))
                 T_v = det.observe_eef_pose(st.target_xy, float(self.P('verify_view_m')), self.X, self.table_z, yaw)
                 q_v, ok = pp.lite6_ik_6dof(T_v, self.q_view)
+                q_v = pp.unwind(q_v, self.q_view)
                 self.log(f'  verificación {st.name}: ' + ('IK OK' if ok and pp.within_limits(q_v) else 'SIN IK (se omitirá)'))
         if self.P('dry_run'):
             self.log('dry_run activo: plan e IK verificados sin mover el robot')

@@ -43,11 +43,31 @@ def within_limits(q, margin=0.02):
     return bool(np.all(q >= JOINT_LIMITS[:, 0] + margin) and np.all(q <= JOINT_LIMITS[:, 1] - margin))
 
 
+# Rango práctico de las articulaciones que giran sin tope mecánico cercano (J1, J4, J6): con la cámara y la
+# manguera de la ventosa en la muñeca, J6 a ~±360° enrolla los cables y el robot corta con C31 (visto
+# 2026-12-10: la IK pidió J6 ~350° desde 93° y se trabó a 217°). La IK puede devolver cualquier
+# equivalente ±360°: se elige el más cercano a la semilla dentro de este rango.
+UNWIND_LIMITS = {0: np.radians(178.0), 3: np.radians(178.0), 5: np.radians(200.0)}
+
+
+def unwind(q, seed):
+    """Equivalente ±360° de J1/J4/J6 más cercano a la semilla dentro de UNWIND_LIMITS."""
+    q = np.array(q, float)
+    seed = np.asarray(seed, float)
+    for j, lim in UNWIND_LIMITS.items():
+        cands = [q[j] + k * 2 * np.pi for k in (-2, -1, 0, 1, 2)]
+        ok = [c for c in cands if abs(c) <= lim]
+        if ok:
+            q[j] = min(ok, key=lambda c: abs(c - seed[j]))
+    return q
+
+
 def solve(xyz, yaw, seed, tcp_offset):
     """IK de la punta vertical en xyz; PlanError si no converge o viola límites."""
     q, ok = lite6_ik_6dof(tcp_to_eef(topdown_tcp(xyz, yaw), tcp_offset), np.asarray(seed, float))
     if not ok:
         raise PlanError(f'IK sin solución en {np.round(xyz, 4)} yaw {np.degrees(yaw):.0f}°')
+    q = unwind(q, seed)
     if not within_limits(q):
         raise PlanError(f'IK fuera de límites articulares en {np.round(xyz, 4)}: {np.round(np.degrees(q), 1)}°')
     return q
