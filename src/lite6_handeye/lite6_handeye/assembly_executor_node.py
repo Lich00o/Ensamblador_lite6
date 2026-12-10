@@ -429,7 +429,7 @@ class AssemblyExecutorNode(Node):
         dbg = bgr.copy()
         for f in found:
             uv = det.project([[f['x'], f['y'], self.table_z + f['height']]], T, K, Dd)[0]
-            hues.append(det.dominant_hue(bgr, uv, min_sat=int(self.P('wide_min_saturation')), r=6))
+            hues.append(det.dominant_hue(bgr, uv, r=6))
             sil = det.cube_silhouette([f['x'], f['y'], f['yaw']], self.size, T, K, Dd, self.table_z, f['height'])
             cv2.polylines(dbg, [sil.astype(np.int32)], True, (255, 255, 255), 2)
             name, _ = cs.hue_to_color(hues[-1])

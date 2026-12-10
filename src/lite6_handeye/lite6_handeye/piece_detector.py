@@ -179,7 +179,10 @@ def segment_diff(bgr, ref_bgr, roi, thr=22.0, w_light=0.35, min_area=400, min_sa
         m = (dist > thr) & (roi > 0)
     if min_sat is not None or hue is not None:
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-        if min_sat is not None:
+        if hue is not None and _hue_dist(hue, GREEN_HUE) <= GREEN_TOL:
+            m &= (hsv[..., 1] > min(GREEN_MIN_SAT, min_sat if min_sat is not None else 255)) \
+                & (hsv[..., 2] > GREEN_MIN_VAL)
+        elif min_sat is not None:
             m &= hsv[..., 1] > min_sat
         if hue is not None:                 # solo un color (p. ej. el cubo de arriba de una pila de colores)
             dh = np.abs(hsv[..., 0].astype(np.int16) - int(hue))
@@ -191,7 +194,19 @@ def segment_diff(bgr, ref_bgr, roi, thr=22.0, w_light=0.35, min_area=400, min_sa
     return [c.reshape(-1, 2).astype(np.float32) for c in cnts if cv2.contourArea(c) >= min_area], m
 
 
-def dominant_hue(bgr, center_uv, min_sat=120, r=15):
+# Verde claro de los cubos impresos (H~65, S~116, V~164) contra la cinta verde de la mesa (H~68, S~136-148,
+# V~114-120): mismo tono, el cubo satura MENOS que la cinta pero es más claro. Al segmentar verde se pide
+# S > GREEN_MIN_SAT y V > GREEN_MIN_VAL en vez del min_sat general (medido en el barrido del 2026-12-10).
+GREEN_HUE, GREEN_TOL, GREEN_MIN_SAT, GREEN_MIN_VAL = 68.0, 15.0, 85, 145
+HUE_MIN_SAT = 85            # para medir el tono en el centro de un cubo ya detectado (mesa y aluminio: S <= 30)
+
+
+def _hue_dist(a, b):
+    d = abs(float(a) - float(b)) % 180.0
+    return min(d, 180.0 - d)
+
+
+def dominant_hue(bgr, center_uv, min_sat=HUE_MIN_SAT, r=15):
     """Tono (HSV, 0-179) de los píxeles saturados alrededor de center_uv: el color del cubo visto ahí."""
     if not np.all(np.isfinite(center_uv)):
         return None

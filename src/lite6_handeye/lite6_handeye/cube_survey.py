@@ -26,7 +26,7 @@ HUE_CENTERS = {
     'rojo': 0.0,
     'naranja': 12.0,
     'amarillo': 27.0,
-    'verde': 76.0,
+    'verde': 68.0,          # cubos impresos verde claro H~65 (los de madera eran H~79-81)
     'celeste': 102.0,
     'azul': 118.0,
     'morado': 140.0,

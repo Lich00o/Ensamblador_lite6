@@ -158,7 +158,7 @@ class CubeWatcher:
             if carrying_xy is not None and np.hypot(f['x'] - carrying_xy[0], f['y'] - carrying_xy[1]) < self.size:
                 continue                                       # el cubo pegado a la ventosa
             uv = det.project([[f['x'], f['y'], self.table_z + self.size]], T, K, Dd)[0]
-            hue = det.dominant_hue(bgr, uv, min_sat=self.min_sat, r=6)
+            hue = det.dominant_hue(bgr, uv, r=6)
             name, dist = cs.hue_to_color(hue)
             seen.append({'x': f['x'], 'y': f['y'], 'yaw': f['yaw'], 'color': name, 'hue': hue,
                          'residual_px': f['residual_px'], 'edge_mm': 1000 * f.get('edge_m', self.size),
