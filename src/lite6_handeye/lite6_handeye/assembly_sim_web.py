@@ -383,9 +383,11 @@ function draw() {
     const fade = c.age_s != null && c.age_s > 20 ? 0.5 : 1;   // visto hace rato (fuera de la vista actual)
     polys = polys.concat(boxFaces([c.x, c.y, tz + s / 2], [s, s, s], col, (c.confident ? 0.75 : 0.35) * fade, out));
   });
-  // huella de la cámara en la mesa (lo que se está viendo ahora)
+  // huella de la cámara en la mesa (lo que se está viendo ahora; NO es la zona de trabajo)
   if (fr.footprint) {
     const F = fr.footprint;
+    const lb = project([F[0][0], F[0][1], tz]);
+    ctx.font = '10px system-ui'; ctx.fillStyle = 'rgba(167,139,250,0.9)'; ctx.fillText('vista cámara', lb.x, lb.y - 4);
     for (let i = 0; i < F.length; i++)
       drawLine3D([F[i][0], F[i][1], tz], [F[(i + 1) % F.length][0], F[(i + 1) % F.length][1], tz], 'rgba(167,139,250,0.7)', 1.2, [3, 3]);
   }
@@ -1039,6 +1041,13 @@ class LiveBridge:
             return
         with self.lock:
             self.twin, self.t_twin = tw, self._time()
+        # Cada vista nueva del barrido del ejecutor recarga el mapa de cubos con el inventario de toda
+        # el área; la cámara en vivo después solo corrige lo que cae dentro de su vista.
+        sc = tw.get('scan')
+        key = sc and (sc.get('stamp'), sc.get('n'))
+        if self.watch is not None and key and key != getattr(self, '_seeded', None):
+            self._seeded = key
+            self.watch.seed(tw.get('inventory') or [], self._time())
 
     def snapshot(self, tcp_offset: float = 0.071) -> dict:
         import math

@@ -32,3 +32,12 @@ def test_still_and_looks_down():
     T[:3, :3] = np.diag([1.0, -1.0, -1.0])
     assert cw.camera_looks_down(T)
     assert not cw.camera_looks_down(np.eye(4))
+
+
+def test_seed_from_scan_keeps_cubes_outside_view():
+    w = cw.CubeWatcher(np.eye(4))
+    w.seed([{'x': 0.30, 'y': 0.20, 'color': 'rojo', 'reachable': True},
+            {'x': 0.10, 'y': -0.30, 'color': None, 'color_guess': 'verde', 'reachable': True}], now=0.0)
+    view = [(0.25, 0.15), (0.35, 0.15), (0.35, 0.25), (0.25, 0.25)]    # solo ve el rojo
+    w.world = cw.merge(w.world, [], view, now=1.0)                       # y ya no está
+    assert [(c['x'], c['y'], c['color']) for c in w.world] == [(0.10, -0.30, 'verde')]

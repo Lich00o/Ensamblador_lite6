@@ -419,6 +419,8 @@ class AssemblyExecutorNode(Node):
             return
         found, _ = self.look(q_v, floor, K, Dd, None, c, [span, span],
                              int(self.P('wide_min_saturation')), float(self.P('max_residual_px')) * 2.0)
+        box = self.assembly_box(steps)            # misma zona que se excluye del inventario
+        found = [f for f in found if cs.in_box(f['x'], f['y'], box)]
         if found:
             raise Abort(f'zona de ensamble ocupada: {len(found)} cubo(s) en ' + ', '.join(
                 f'({1000 * f["x"]:.0f}, {1000 * f["y"]:.0f}) mm' for f in found) + ' -> despejarla y reintentar')

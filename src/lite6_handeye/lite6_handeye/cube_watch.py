@@ -171,6 +171,18 @@ class CubeWatcher:
         self.status = f'{len(seen)} cubo(s) a la vista, cámara a {1000 * cam_h:.0f} mm'
         return True
 
+    def seed(self, inventory: list[dict], now: float):
+        """Carga el mapa con el inventario del barrido del ejecutor (toda el área de trabajo). Después la
+        cámara en vivo solo corrige lo que cae dentro de su vista: lo que ya no ve sigue en el mapa."""
+        self.world = [{'x': float(c['x']), 'y': float(c['y']), 'yaw': float(c.get('yaw', 0.0)),
+                       'color': c.get('color') or c.get('color_guess'), 'hue': c.get('hue'),
+                       'residual_px': float(c.get('residual_px', 0.0)),
+                       'edge_mm': 1000 * float(c.get('edge_m', self.size)),
+                       'reachable': bool(c.get('reachable', True)), 'in_assembly': False,
+                       'from_scan': True, 't': now}
+                      for c in inventory]
+        self.t_update = now
+
     def snapshot(self, now: float) -> dict:
         return {'cubes': [{**c, 'age_s': round(now - c['t'], 1)} for c in self.world],
                 'footprint': self.footprint, 'status': self.status,
