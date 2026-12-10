@@ -620,7 +620,7 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0d1117);
 const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 20);
 const controls = new OrbitControls(camera, renderer.domElement);
-const TGT = [0.22, 0.05, 0.08];
+const TGT = [0.20, 0.05, 0.16];
 const R2T = (p) => new THREE.Vector3(p[0], p[2], -p[1]);       // ROS z-arriba -> three y-arriba
 controls.target.copy(R2T(TGT));
 controls.enableDamping = true;
@@ -737,7 +737,7 @@ window.draw3d = function (sim, fr) {
 
 window.setCam3d = function (yaw, pitch) {
   // yaw 0 = desde +x (frente al robot, mirando hacia la base); la mesa de trabajo queda delante
-  const d = 1.35, t = TGT;
+  const d = 1.55, t = TGT;
   const p = [t[0] + d * Math.cos(pitch) * Math.cos(yaw), t[1] + d * Math.cos(pitch) * Math.sin(yaw), t[2] + d * Math.sin(pitch)];
   camera.position.copy(R2T(p)); controls.target.copy(R2T(t)); controls.update();
 };
