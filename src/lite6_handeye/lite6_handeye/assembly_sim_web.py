@@ -1141,10 +1141,11 @@ class LiveBridge:
             raise RuntimeError(f'no existe {usd}')
         if self.twin.get('running'):
             raise RuntimeError('ya hay un ensamble en curso')
+        # cada cliente por separado: start_survey/stop_assembly pueden haber creado otros antes
         if not hasattr(self, '_cli_set'):
             self._cli_set = self.node.create_client(SetParameters, '/assembly_executor/set_parameters')
+        if not hasattr(self, '_cli_run'):
             self._cli_run = self.node.create_client(Trigger, '/assembly_executor/assemble')
-            self._cli_stop = self.node.create_client(Trigger, '/assembly_executor/stop')
         S, I = ParameterType.PARAMETER_STRING, ParameterType.PARAMETER_INTEGER
         req = SetParameters.Request(parameters=[
             Parameter(name='usd_path', value=ParameterValue(type=S, string_value=usd)),
