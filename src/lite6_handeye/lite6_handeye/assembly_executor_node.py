@@ -24,6 +24,7 @@ Flujo (servicio ~/assemble, std_srvs/Trigger):
 """
 from __future__ import annotations
 
+import json
 import threading
 import time
 
@@ -76,6 +77,7 @@ class AssemblyExecutorNode(Node):
         d('min_saturation', 70)
         d('wide_min_saturation', 120)
         d('max_residual_px', 8.0)
+        d('near_max_residual_px', 12.0)       # de cerca, con alto fijo: cubos de 27-29 mm dan ~8-10 px
         d('search_size_m', [0.50, 0.50])
         d('joint_vel', 0.3)
         d('lin_speed', 0.02)
@@ -147,6 +149,16 @@ class AssemblyExecutorNode(Node):
         self.VacReq = VacuumGripperCtrl.Request
         self.vac = self.create_client(VacuumGripperCtrl, '/ufactory/set_vacuum_gripper', callback_group=cb)
         self.pub_state = self.create_publisher(String, '~/state', 10)
+        # Gemelo digital: estado completo en JSON (latched) para la web de monitoreo
+        from rclpy.qos import DurabilityPolicy, QoSProfile
+        self.pub_twin = self.create_publisher(
+            String, '~/twin', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.twin = {'running': False, 'phase': '', 'step': 0, 'n_steps': 0, 'active': None, 'vacuum': False,
+                     'carried': None, 'usd': str(self.P('usd_path')),
+                     'origin_xy': [float(v) for v in self.P('assembly_origin_xy')],
+                     'origin_yaw_deg': float(self.P('assembly_origin_yaw_deg')),
+                     'pickup_xy': [float(v) for v in self.zone_c], 'inventory': [], 'parts': {}, 'target': None,
+                     'errors': [], 'log': []}
         self.busy = False
         self.create_service(Trigger, '~/assemble', self._on_assemble, callback_group=cb)
         self.log('listo: llamar ~/assemble')
@@ -154,6 +166,27 @@ class AssemblyExecutorNode(Node):
     def log(self, s: str):
         self.get_logger().info(s)
         self.pub_state.publish(String(data=s))
+        if hasattr(self, 'twin'):
+            self.twin['log'] = (self.twin['log'] + [f'{time.strftime("%H:%M:%S")} {s}'])[-40:]
+            if '\n' not in s:
+                self.twin['phase'] = s.strip()
+            self.twin_pub()
+
+    def twin_pub(self, **kw):
+        self.twin.update(kw)
+        try:
+            self.pub_twin.publish(String(data=json.dumps(self.twin, default=float)))
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().warn(f'twin: {e!r}')
+
+    def twin_part(self, name: str, **kw):
+        self.twin['parts'].setdefault(name, {'status': 'pendiente'}).update(kw)
+        self.twin_pub()
+
+    def twin_inventory(self, inv):
+        self.twin_pub(inventory=[{'x': c['x'], 'y': c['y'], 'yaw': c['yaw'], 'color': c['color'] or c['color_guess'],
+                                  'confident': c['confident'], 'bad': c['bad'], 'reachable': c['reachable'],
+                                  'edge_mm': 1000 * c.get('edge_m', self.size)} for c in inv])
 
     def _on_js(self, m: JointState):
         pos = dict(zip(m.name, m.position))
@@ -182,6 +215,7 @@ class AssemblyExecutorNode(Node):
         # herramienta hasta confirmar la succión, y en el Lite 6 real eso dio C19 (End Module
         # Communication Error) + ret=41 las dos veces (2026-12-09). La pausa posterior la da quien llama.
         r = self.wait(self.vac.call_async(self.VacReq(on=on, wait=False, timeout=3.0, sync=False)), timeout=8.0)
+        self.twin['vacuum'] = bool(on)
         self.log(f'vacío {"ON" if on else "OFF"} (ret={r.ret})')
         if r.ret != 0:
             raise Abort(f'vacío falló (ret={r.ret})')
@@ -241,7 +275,7 @@ class AssemblyExecutorNode(Node):
         # (~15 mm en cubos de 30) y, como la cámara no está sobre el cubo, ese error corre el centro
         # varios mm. Con el alto fijo en la arista se repite lo que funcionaba en real_pick_test.
         fit_h = bool(self.P('confirm_height'))
-        max_res = float(self.P('max_residual_px'))
+        max_res = float(self.P('near_max_residual_px'))
         allf = det.detect_cubes_diff(
             bgr, None, T, K, Dd, [x, y], [0.10, 0.10], self.size, self.table_z,
             max_residual_px=1e9, min_sat=120, fit_height=fit_h, hue=hue,
@@ -358,6 +392,7 @@ class AssemblyExecutorNode(Node):
             found, hues = self.look(self.q_survey, floor, K, Dd, None, self.survey_c, self.P('survey_search_m'),
                                     int(self.P('wide_min_saturation')), res)
             inv = cs.build_inventory(found, hues, self.size, reach, excl, **kw)
+            self.twin_inventory(inv)
             self.log(f'vista aérea ({1000 * self.survey_h:.0f} mm): {cs.summary(inv)}')
             if inv:
                 return inv
@@ -365,6 +400,7 @@ class AssemblyExecutorNode(Node):
                                 self.P('search_size_m'),
                                 int(self.P('min_saturation') if self.use_ref else self.P('wide_min_saturation')), res)
         inv = cs.build_inventory(found, hues, self.size, reach, excl, **kw)
+        self.twin_inventory(inv)
         self.log(f'vista de la zona recogida: {cs.summary(inv)}')
         return inv
 
@@ -413,6 +449,7 @@ class AssemblyExecutorNode(Node):
         return res
 
     def _run_assembly(self):
+        self.twin.update(running=True, active=None, carried=None, vacuum=False, parts={}, errors=[], target=None)
         try:
             self._sequence()
         except (Abort, pp.PlanError) as e:
@@ -421,6 +458,7 @@ class AssemblyExecutorNode(Node):
             self.get_logger().error(f'error inesperado: {e!r}')
         finally:
             self.busy = False
+            self.twin_pub(running=False, active=None, target=None)
 
     def _sequence(self):
         usd_path = str(self.P('usd_path')).strip()
@@ -437,6 +475,11 @@ class AssemblyExecutorNode(Node):
             release_gap_m=float(self.P('release_gap_m')),
             reach_m=float(self.P('reach_m')),
         )
+        self.twin.update(usd=usd_path, origin_xy=list(origin_xy), n_steps=len(steps),
+                         origin_yaw_deg=float(self.P('assembly_origin_yaw_deg')),
+                         parts={s.name: {'status': 'pendiente',
+                                         'color': cs.want_color(s.name, s.color, self.piece_colors)}
+                                for s in steps})
         checked = aex.verify_kinematics(steps, tcp_offset=self.tcp, seed_q=self.q_view)
         self.log(aex.format_plan(steps, warns, checked))
         for st in steps:
@@ -483,21 +526,28 @@ class AssemblyExecutorNode(Node):
         if start > 1:
             done = steps[:start - 1]
             max_placed_z = max([max_placed_z] + [s.target_top_z for s in done])
+            for s_ in done:
+                self.twin_part(s_.name, status='colocado')
             self.log(f'retomo desde la pieza {start}: ya colocadas {", ".join(s.name for s in done)}')
         for idx, st in enumerate(steps, 1):
             if idx < start:
                 continue
+            self.twin.update(step=idx, active=st.name, target=None)
+            self.twin_part(st.name, status='en_curso')
             self.log(f'[{idx}/{len(steps)}] buscando pieza para {st.name}')
             floor = max(max_placed_z, self.table_z + self.size) + 0.03
             px, py, p_yaw, p_top, inv = self.acquire(st, inv, K, Dd, steps, floor)
 
             # Pick
+            self.twin_part(st.name, pick_xy=[px, py], pick_yaw=p_yaw)
+            self.twin_pub(target=[px, py])
             pick_tool_yaw = float(np.arctan2(py, px))
             p_app = np.array([px, py, p_top + clear])
             p_grasp = np.array([px, py, p_top - press])
             p_lift = np.array([px, py, max(p_top, max_placed_z) + clear + 0.02])
             self.move_joint(pp.solve(p_app, pick_tool_yaw, self.q(), self.tcp), p_top + 0.02)
             self.line_td(p_app, p_grasp, pick_tool_yaw)
+            self.twin['carried'] = st.name
             self.vacuum(True)
             time.sleep(0.4)
             self.line_td(p_grasp, p_lift, pick_tool_yaw)
@@ -506,12 +556,15 @@ class AssemblyExecutorNode(Node):
             ref_place_yaw = float(np.arctan2(st.target_xy[1], st.target_xy[0]))
             place_tool_yaw = pp.place_yaw(p_yaw, pick_tool_yaw, st.piece_yaw, ref_place_yaw)
             q_place_app = pp.solve(st.approach_xyz, place_tool_yaw, self.q(), self.tcp)
+            self.twin_pub(target=[float(st.target_xy[0]), float(st.target_xy[1])])
             self.log(
                 f'[{idx}/{len(steps)}] colocando {st.name} en '
                 f'({1000 * st.target_xy[0]:.1f}, {1000 * st.target_xy[1]:.1f}, {1000 * st.target_top_z:.1f}) mm'
             )
             self.move_joint(q_place_app, max(max_placed_z, st.target_top_z) + 0.03)
             self.line_td(st.approach_xyz, st.place_xyz, place_tool_yaw)
+            self.twin['carried'] = None
+            self.twin['parts'][st.name]['status'] = 'colocado'
             self.vacuum(False)
             time.sleep(0.3)
             self.line_td(st.place_xyz, st.retreat_xyz, place_tool_yaw)
@@ -521,8 +574,11 @@ class AssemblyExecutorNode(Node):
                                       max_placed_z + 0.03)
                 if e:
                     errors.append(e)
+                    self.twin['errors'] = errors
+                    self.twin_part(st.name, error=e)
 
         self.move_joint(self.q_view, max_placed_z + 0.03)
+        self.twin['active'] = None
         self.log(f'ensamble completado ({len(steps)}/{len(steps)} piezas)')
         if errors:
             worst = max(e['err_mm'] for e in errors)

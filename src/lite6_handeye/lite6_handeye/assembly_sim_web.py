@@ -118,6 +118,7 @@ HTML = r"""<!doctype html>
   .joints span { color: var(--muted); font-size: 10px; display: block; }
   .warn { font-size: 12px; color: var(--warn); background: rgba(245,158,11,0.1);
           border: 1px solid rgba(245,158,11,0.3); padding: 7px 9px; border-radius: 6px; margin-top: 6px; }
+  #btnLive.on { background: #dc2626; border-color: #dc2626; color: #fff; }
   .err { font-size: 12px; color: #fecaca; background: rgba(239,68,68,0.18);
          border: 1px solid var(--danger); padding: 8px 10px; border-radius: 6px; }
 </style>
@@ -132,6 +133,8 @@ HTML = r"""<!doctype html>
   <label>Y (m) <input id="oy" type="number" step="0.01" value="-0.10" /></label>
   <label>Yaw (°) <input id="oyaw" type="number" step="5" value="0" /></label>
   <button id="btnLoad" class="primary">Cargar</button>
+  <button id="btnLive" style="display:none" title="Sincronizar con el robot real">● En vivo</button>
+  <span id="liveInfo" style="font-size:12px;color:var(--muted)"></span>
   <label>Velocidad
     <select id="speedSel">
       <option value="0.5">0.5x</option>
@@ -186,6 +189,12 @@ HTML = r"""<!doctype html>
     <div class="card">
       <h2>Articulaciones Lite 6 (°)</h2>
       <div id="jointsGrid" class="joints"></div>
+    </div>
+    <div class="card" id="liveCard" style="display:none">
+      <h2>Robot real · registro</h2>
+      <div id="errSummary" style="font-size:12px;margin-bottom:6px"></div>
+      <div id="liveLog" style="font-family:ui-monospace,monospace;font-size:11px;max-height:260px;overflow:auto;
+           white-space:pre-wrap;color:var(--muted)"></div>
     </div>
   </aside>
 </main>
@@ -318,7 +327,13 @@ function draw() {
     }
     const isActive = fr.active_idx === i;
     const outline = isActive ? '#ffffff' : 'rgba(15,23,42,0.85)';
-    polys = polys.concat(boxFaces(ps.center, pm.size, pm.color, isActive ? 0.98 : 0.90, outline));
+    if (ps.center) polys = polys.concat(boxFaces(ps.center, pm.size, pm.color, isActive ? 0.98 : 0.90, outline));
+  });
+  // Gemelo: cubos vistos por la cámara en la mesa (inventario del último survey)
+  (fr.inventory || []).forEach(c => {
+    const s = 0.03, col = COLOR_RGB[c.color] || [0.6, 0.6, 0.6];
+    const out = c.bad ? '#ef4444' : (c.confident ? 'rgba(226,232,240,0.7)' : 'rgba(250,204,21,0.9)');
+    polys = polys.concat(boxFaces([c.x, c.y, tz + s / 2], [s, s, s], col, c.confident ? 0.55 : 0.3, out));
   });
   polys.sort((a, b) => b.depth - a.depth);
   for (const poly of polys) {
@@ -330,7 +345,11 @@ function draw() {
   }
 
   // Línea guía y etiqueta flotante del objeto en trabajo
-  if (fr.active_idx !== null && fr.active_idx !== undefined) {
+  if (fr.target) {
+    drawCircleZ(fr.target[0], fr.target[1], tz, 0.022, '#f472b6', 2.2);
+    drawLine3D([fr.target[0], fr.target[1], tz], [fr.target[0], fr.target[1], tz + 0.12], 'rgba(244,114,182,0.7)', 1.5, [4, 3]);
+  }
+  if (fr.active_idx !== null && fr.active_idx !== undefined && fr.parts[fr.active_idx].center) {
     const i = fr.active_idx;
     const pm = sim.parts[i], ps = fr.parts[i];
     drawLine3D(ps.center, pm.target_center, 'rgba(56,189,248,0.85)', 1.8, [5, 4]);
@@ -401,6 +420,7 @@ function updateUI() {
     return `<div class="part-item ${st}">
       <div class="swatch" style="width:14px;height:14px;background:${rgbStr(pm.color)}"></div>
       <strong>${i+1}. ${pm.name}</strong>
+      ${fr.parts[i].err ? `<span style="font-size:11px;color:${fr.parts[i].err.err_mm <= 3 ? '#22c55e' : '#f59e0b'}">${fr.parts[i].err.err_mm.toFixed(1)} mm</span>` : ''}
       <span class="badge b-${st}">${labelMap[st]}</span>
     </div>`;
   }).join('');
@@ -464,6 +484,81 @@ document.getElementById('scrub').oninput = e => {
   fIdx = parseInt(e.target.value, 10) || 0; updateUI();
 };
 document.getElementById('btnLoad').onclick = loadSim;
+
+// ================= Gemelo digital (robot real) =================
+const COLOR_RGB = { rojo: [0.86, 0.15, 0.15], naranja: [0.96, 0.5, 0.1], amarillo: [0.95, 0.8, 0.1],
+  verde: [0.13, 0.7, 0.3], celeste: [0.2, 0.7, 0.95], cian: [0.2, 0.7, 0.95], azul: [0.15, 0.3, 0.9],
+  morado: [0.55, 0.25, 0.8], rosa: [0.95, 0.4, 0.65] };
+let live = false, liveTimer = null, liveKey = '', liveBusy = false;
+
+async function ensureLiveSim(tw) {
+  const key = `${tw.usd}|${tw.origin_xy}|${tw.origin_yaw_deg}`;
+  if (!tw.usd || key === liveKey) return;
+  liveKey = key;
+  const sel = document.getElementById('usdSel');
+  if (![...sel.options].some(o => o.value === tw.usd)) sel.add(new Option(tw.usd.split('/').pop(), tw.usd));
+  sel.value = tw.usd;
+  document.getElementById('ox').value = tw.origin_xy[0];
+  document.getElementById('oy').value = tw.origin_xy[1];
+  document.getElementById('oyaw').value = tw.origin_yaw_deg;
+  await loadSim();
+}
+
+async function pollLive() {
+  if (!live || liveBusy) return;
+  liveBusy = true;
+  try {
+    const r = await fetch('/api/live');
+    const d = await r.json();
+    const tw = d.twin || {};
+    await ensureLiveSim(tw);
+    const info = document.getElementById('liveInfo');
+    if (!d.links) { info.textContent = 'sin /ufactory/joint_states'; info.style.color = '#ef4444'; return; }
+    info.style.color = d.js_age < 1 ? '#22c55e' : '#f59e0b';
+    info.textContent = `joints ${d.js_age.toFixed(1)} s · ejecutor ${tw.running ? 'EN CURSO' : (d.twin_age == null ? 'sin datos' : 'detenido')}`;
+    if (!sim) return;
+    const tz = sim.table_z || 0, P = tw.parts || {};
+    const parts = sim.parts.map((pm, i) => {
+      const t = P[pm.name] || {};
+      if (t.color && COLOR_RGB[t.color]) pm.color = COLOR_RGB[t.color];
+      let center = null;
+      if (t.status === 'colocado') center = pm.target_center;
+      else if (tw.carried === pm.name) center = [d.tcp[0], d.tcp[1], d.tcp[2] - pm.size[2] / 2];
+      else if (t.pick_xy) center = [t.pick_xy[0], t.pick_xy[1], tz + pm.size[2] / 2];
+      return { center, status: t.status || 'pendiente', err: t.error };
+    });
+    // el inventario no se refresca al tomar un cubo: ocultar los que ya se tomaron
+    const taken = Object.values(P).filter(t => t.pick_xy && t.status !== 'pendiente').map(t => t.pick_xy);
+    const inventory = (tw.inventory || []).filter(c => !taken.some(p => Math.hypot(p[0] - c.x, p[1] - c.y) < 0.02));
+    const ai = sim.parts.findIndex(pm => pm.name === tw.active);
+    sim.frames = [{ q_deg: d.q_deg, links: d.links, tcp: d.tcp, vacuum: !!tw.vacuum,
+      active_idx: ai >= 0 ? ai : null, active_name: tw.active, phase: tw.phase || '—',
+      parts, inventory, target: tw.target }];
+    fIdx = 0;
+    updateUI();
+    document.getElementById('liveLog').textContent = (tw.log || []).slice().reverse().join('\n');
+    const E = tw.errors || [];
+    document.getElementById('errSummary').innerHTML = E.length
+      ? `Error de colocación: medio <b>${(E.reduce((s, e) => s + e.err_mm, 0) / E.length).toFixed(1)} mm</b>, máx <b>${Math.max(...E.map(e => e.err_mm)).toFixed(1)} mm</b> (meta 3 mm)`
+      : '';
+  } catch (e) {
+    document.getElementById('liveInfo').textContent = 'sin conexión con el servidor';
+  } finally { liveBusy = false; }
+}
+
+function setLive(on) {
+  live = on;
+  const b = document.getElementById('btnLive');
+  b.classList.toggle('on', on);
+  b.textContent = on ? '■ Detener vivo' : '● En vivo';
+  document.querySelector('.timeline').style.display = on ? 'none' : '';
+  document.getElementById('liveCard').style.display = on ? '' : 'none';
+  playing = false;
+  clearInterval(liveTimer);
+  if (on) { liveKey = ''; liveTimer = setInterval(pollLive, 120); pollLive(); }
+  else { document.getElementById('liveInfo').textContent = ''; loadSim(); }
+}
+document.getElementById('btnLive').onclick = () => setLive(!live);
 document.getElementById('usdSel').onchange = loadSim;
 
 (async () => {
@@ -476,6 +571,10 @@ document.getElementById('usdSel').onchange = loadSim;
   if (pref) sel.value = pref.path;
   if (items.length) await loadSim();
   requestAnimationFrame(tick);
+  try {
+    const r2 = await fetch('/api/live');
+    if (r2.ok) { document.getElementById('btnLive').style.display = ''; setLive(true); }
+  } catch (e) {}
 })();
 </script>
 </body>
@@ -483,7 +582,63 @@ document.getElementById('usdSel').onchange = loadSim;
 """
 
 
-def make_handler(repo_root: str, default_usd: str | None = None):
+class LiveBridge:
+    """Puente ROS 2 para el gemelo digital: estados articulares reales + estado del ejecutor de ensamble."""
+
+    JOINTS = [f'joint{i}' for i in range(1, 7)]
+
+    def __init__(self, js_topic: str, twin_topic: str):
+        import threading
+        import time
+
+        import rclpy
+        from rclpy.qos import DurabilityPolicy, QoSProfile
+        from sensor_msgs.msg import JointState
+        from std_msgs.msg import String
+
+        self._time = time.time
+        self.lock = threading.Lock()
+        self.q = None
+        self.t_js = None
+        self.twin = {}
+        self.t_twin = None
+        rclpy.init()
+        self.node = rclpy.create_node('assembly_twin_web')
+        self.node.create_subscription(JointState, js_topic, self._on_js, 20)
+        self.node.create_subscription(String, twin_topic, self._on_twin,
+                                      QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        threading.Thread(target=rclpy.spin, args=(self.node,), daemon=True).start()
+
+    def _on_js(self, m):
+        pos = dict(zip(m.name, m.position))
+        if all(j in pos for j in self.JOINTS):
+            with self.lock:
+                self.q = [pos[j] for j in self.JOINTS]
+                self.t_js = self._time()
+
+    def _on_twin(self, m):
+        try:
+            tw = json.loads(m.data)
+        except ValueError:
+            return
+        with self.lock:
+            self.twin, self.t_twin = tw, self._time()
+
+    def snapshot(self, tcp_offset: float = 0.071) -> dict:
+        import math
+
+        from lite6_handeye.assembly_sim import lite6_link_points
+        with self.lock:
+            q, t_js, twin, t_tw = self.q, self.t_js, self.twin, self.t_twin
+        now = self._time()
+        out = {'twin': twin, 'twin_age': None if t_tw is None else now - t_tw}
+        if q is not None:
+            pts = lite6_link_points(q, tcp_offset=tcp_offset)
+            out.update(q_deg=[round(math.degrees(a), 1) for a in q], links=pts, tcp=pts[-1], js_age=now - t_js)
+        return out
+
+
+def make_handler(repo_root: str, default_usd: str | None = None, live: LiveBridge | None = None):
     from lite6_handeye import assembly_sim
 
     class Handler(BaseHTTPRequestHandler):
@@ -506,6 +661,10 @@ def make_handler(repo_root: str, default_usd: str | None = None):
                 if default_usd and not any(it['path'] == os.path.abspath(default_usd) for it in items):
                     items.insert(0, {'label': os.path.basename(default_usd), 'path': os.path.abspath(default_usd)})
                 return self._send(200, json.dumps(items).encode('utf-8'), 'application/json')
+            if u.path == '/api/live':
+                if live is None:
+                    return self._send(404, b'{"error": "servidor sin --live"}', 'application/json')
+                return self._send(200, json.dumps(live.snapshot()).encode('utf-8'), 'application/json')
             if u.path == '/api/simulate':
                 q = parse_qs(u.query)
                 usd = (q.get('usd') or [default_usd or ''])[0]
@@ -528,11 +687,16 @@ def main():
     ap.add_argument('--usd', default=None, help='Archivo .usda inicial (opcional)')
     ap.add_argument('--host', default='127.0.0.1', help='Host HTTP (defecto 127.0.0.1)')
     ap.add_argument('--port', type=int, default=8085, help='Puerto HTTP (defecto 8085)')
+    ap.add_argument('--live', action='store_true',
+                    help='Gemelo digital: sincroniza con el robot real vía ROS 2 (joint_states + ejecutor)')
+    ap.add_argument('--js-topic', default='/ufactory/joint_states')
+    ap.add_argument('--twin-topic', default='/assembly_executor/twin')
     args = ap.parse_args()
+    live = LiveBridge(args.js_topic, args.twin_topic) if args.live else None
 
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
-    srv = ThreadingHTTPServer((args.host, args.port), make_handler(repo_root, args.usd))
-    print(f'Simulador 3D de ensamble listo en: http://{args.host}:{args.port}')
+    srv = ThreadingHTTPServer((args.host, args.port), make_handler(repo_root, args.usd, live))
+    print(f'Simulador 3D de ensamble listo en: http://{args.host}:{args.port}' + (' (gemelo digital EN VIVO)' if live else ''))
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
