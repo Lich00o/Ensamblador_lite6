@@ -632,7 +632,9 @@ class LiveBridge:
             from lite6_handeye.cube_watch import CubeWatcher
             X = calib_io.tf_dict_to_T(calib_io.load_result(calib)['eef_to_optical'])
             self.watch = CubeWatcher(X)
-            self.node.create_subscription(Image, image_topic, lambda m: setattr(self.watch, 'img', m), 1)
+            from rclpy.qos import qos_profile_sensor_data   # RELIABLE con imágenes de 2.7 MB no llega nada
+            self.node.create_subscription(Image, image_topic, lambda m: setattr(self.watch, 'img', m),
+                                          qos_profile_sensor_data)
             self.node.create_subscription(CameraInfo, info_topic, lambda m: setattr(self.watch, 'info', m), 1)
             threading.Thread(target=self._watch_loop, daemon=True).start()
         else:
