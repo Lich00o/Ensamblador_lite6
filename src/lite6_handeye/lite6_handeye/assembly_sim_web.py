@@ -748,12 +748,15 @@ def main():
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
     srv = ThreadingHTTPServer((args.host, args.port), make_handler(repo_root, args.usd, live))
     print(f'Simulador 3D de ensamble listo en: http://{args.host}:{args.port}' + (' (gemelo digital EN VIVO)' if live else ''))
+    import signal
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         srv.server_close()
+        os._exit(0)   # los hilos de rclpy no deben dejar el proceso vivo con el puerto tomado
 
 
 if __name__ == '__main__':

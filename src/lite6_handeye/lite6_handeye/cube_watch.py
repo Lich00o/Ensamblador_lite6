@@ -120,7 +120,9 @@ class CubeWatcher:
         from lite6_handeye.image_conv import image_to_numpy, to_bgr
 
         if self.img is None or self.info is None or not self.q_hist:
-            self.status = 'esperando cámara'
+            falta = [n for n, v in (('imagen', self.img), ('camera_info', self.info), ('joints', self.q_hist))
+                     if v is None or (n == 'joints' and not v)]
+            self.status = 'esperando ' + ', '.join(falta)
             return False
         if not is_still(self.q_hist, now):
             self.status = 'robot en movimiento'
