@@ -30,7 +30,7 @@ montado en el contenedor).
    en cualquier parte del área). Área = sector de anillo `pick_area_r_m` [0.15, 0.42] m ×
    `pick_area_deg` [-90, 90]°. Al llegar `camera_info` el nodo planifica una vez (~10 s, en segundo
    plano) pocas vistas que cubren el 100% del área con la huella real de la foto (6 vistas a
-   0.40-0.525 m, la mayor altura con IK). Inventario de todos los cubos con posición, color y alto aproximado. Segmenta **por
+   hasta 0.475 m, la mayor altura con IK). Inventario de todos los cubos con posición, color y alto aproximado. Segmenta **por
    cada color por separado** (si no, un cubo pegado a la cinta verde se funde con ella). Un cubo visto
    en dos fotos se queda con la más centrada. Excluye la **zona de ensamble** (fija: destinos ±
    `assembly_keepout_m`), lo ya colocado y lo fuera del área. Imagen anotada: `/tmp/assembly_look.jpg`.
@@ -55,7 +55,7 @@ ros2 service call /assembly_executor/assemble std_srvs/srv/Trigger {}
 |---|---|---|
 | `piece_colors` | `''` | `pieza:color,...`; vacío = displayColor del USD o cualquiera. Colores: rojo, naranja, amarillo, verde, celeste (alias cian), azul, morado, rosa |
 | `assembly_origin_xy` / `_yaw_deg` | `[0.30, -0.10]` / 0 | dónde se arma |
-| `survey_view_m` | 0.60 | altura máx. de las vistas del barrido; baja de a 2.5 cm hasta `wide_view_m` si no hay IK (con cámara vertical el brazo llega a ~0.50-0.53 m) |
+| `survey_view_m` | 0.475 | altura máx. de las vistas del barrido; baja de a 2.5 cm hasta `wide_view_m` si no hay IK. A 0.525 m la cámara choca con el brazo (C31) |
 | `pick_area_r_m`, `pick_area_deg` | `[0.15, 0.42]`, `[-90, 90]` | área de trabajo donde se buscan cubos |
 | `scan_edge_m`, `assembly_keepout_m` | 0.03, 0.04 | borde de foto no confiable; margen de la zona de ensamble |
 | `home_xy` | `[0.28, 0.0]` | vista de reposo (cámara a `wide_view_m`) |

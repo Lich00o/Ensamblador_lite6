@@ -1255,8 +1255,10 @@ def make_handler(repo_root: str, default_usd: str | None = None, live: LiveBridg
                     msg = live.stop_assembly()
                 else:
                     return self._send(404, b'{"error": "no existe"}', 'application/json')
+                print(f'POST {u.path} {body} -> {msg}', flush=True)
                 return self._send(200, json.dumps({'ok': True, 'message': msg}).encode('utf-8'), 'application/json')
             except Exception as e:  # noqa: BLE001
+                print(f'POST {u.path} -> ERROR {e}', flush=True)
                 return self._send(400, json.dumps({'ok': False, 'error': str(e)}).encode('utf-8'),
                                   'application/json')
 
