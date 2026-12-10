@@ -241,10 +241,22 @@ class AssemblyExecutorNode(Node):
         # (~15 mm en cubos de 30) y, como la cámara no está sobre el cubo, ese error corre el centro
         # varios mm. Con el alto fijo en la arista se repite lo que funcionaba en real_pick_test.
         fit_h = bool(self.P('confirm_height'))
-        found = det.detect_cubes_diff(
+        max_res = float(self.P('max_residual_px'))
+        allf = det.detect_cubes_diff(
             bgr, None, T, K, Dd, [x, y], [0.10, 0.10], self.size, self.table_z,
-            max_residual_px=float(self.P('max_residual_px')), min_sat=120, fit_height=fit_h, hue=hue,
+            max_residual_px=1e9, min_sat=120, fit_height=fit_h, hue=hue,
         )
+        # depuración: imagen anotada y qué vio (también lo que se descarta y por qué)
+        dbg = bgr.copy()
+        cv2.drawMarker(dbg, (int(c_uv[0]), int(c_uv[1])), (0, 255, 255), cv2.MARKER_CROSS, 30, 2)
+        for d in allf:
+            sil = det.cube_silhouette([d['x'], d['y'], d['yaw']], self.size, T, K, Dd, self.table_z, d['height'])
+            cv2.polylines(dbg, [sil.astype(np.int32)], True, (255, 0, 255) if d['residual_px'] <= max_res else (0, 0, 255), 2)
+        cv2.imwrite('/tmp/assembly_near.jpg', dbg)
+        seen = ', '.join(f'({1000 * d["x"]:.0f}, {1000 * d["y"]:.0f}) mm a {1000 * np.hypot(d["x"] - x, d["y"] - y):.0f} mm '
+                         f'res {d["residual_px"]:.1f} px' for d in allf) or 'ninguna mancha'
+        self.log(f'  de cerca (tono {"-" if hue is None else round(hue)}): {seen}')
+        found = [d for d in allf if d['residual_px'] <= max_res]
         if not found:
             return None
         f = min(found, key=lambda d: np.hypot(d['x'] - x, d['y'] - y))
