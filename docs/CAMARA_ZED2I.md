@@ -1,13 +1,16 @@
 # Usar la ZED 2i en lugar de la Orbbec
 
 **Estado (2026-12-22):**
+- ⚠️ **La ZED 2i no está validada.** La calibración hand-eye en el robot real todavía no está bien resuelta y sigue
+  habiendo error al tomar y dejar piezas en un lugar determinado. Las métricas del robot real en los demás documentos
+  son de la Orbbec, que sí está validada.
 - La ZED 2i está montada en el robot con su soporte y la ventosa.
 - El driver corre en el contenedor `lite6_zed2i` (sección 2).
-- Primer agarre con la ZED: tomó un cubo y lo devolvió a 1.2 mm de donde estaba, usando un ArUco fijo como
+- Prueba aislada de agarre, que no valida la calibración: tomó un cubo y lo devolvió a 1.2 mm de donde estaba, usando un ArUco fijo como
   referencia (`docker/data/sim_scripts/zed_pick_test.py`).
-- La calibración hand-eye ya se probó en simulación (sección 4.1).
+- La calibración hand-eye se probó solo en simulación (sección 4.1); eso no demuestra la exactitud real.
 
-Pendiente: calibración hand-eye en el robot real y adaptar los nodos (sección 5).
+Pendiente: resolver la calibración hand-eye en el robot real, medir el error al tomar y dejar, y adaptar los nodos (sección 5).
 
 ## Qué cambia
 

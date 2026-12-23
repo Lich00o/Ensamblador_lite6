@@ -308,18 +308,17 @@
       <div>
         <h1>🦾 Ensamblador Lite 6 — Ensamblaje Robótico Guiado por CAD</h1>
         <p>
-          Sistema robótico en <strong>ROS 2 Jazzy</strong> con un brazo <strong>UFactory Lite 6</strong> y cámara RGB-D en la muñeca:
-          calibración hand-eye (<strong>1.93 mm</strong>, exactitud cámara→ventosa <strong>≤ 0.35 mm</strong>), seguimiento de personas 6-DOF,
-          pick &amp; place + entrega a persona (<strong>handover 6/6</strong>), <strong>ensamble desde STEP/OpenUSD validado 3/3 en el robot real</strong>
-          y migración en curso a cámara estéreo <strong>ZED 2i</strong>.
+          Sistema robótico en <strong>ROS 2 Jazzy</strong> con un brazo <strong>UFactory Lite 6</strong> y cámara RGB-D en la muñeca.
+          Validado con la <strong>Orbbec Astra Pro Plus</strong>: calibración hand-eye (<strong>1.93 mm</strong>, exactitud cámara→ventosa <strong>≤ 0.35 mm</strong>), seguimiento de personas 6-DOF,
+          pick &amp; place + entrega a persona (<strong>handover 6/6</strong>), <strong>ensamble desde STEP/OpenUSD validado 3/3 en el robot real</strong>. La migración a la <strong>ZED 2i</strong> sigue en curso: su calibración en el robot real aún no está resuelta.
         </p>
         <div class="badges">
           <span class="badge">ROS 2 Jazzy</span>
-          <span class="badge">Hand-Eye 1.93 mm</span>
+          <span class="badge">Hand-Eye 1.93 mm (Orbbec)</span>
           <span class="badge">STEP → OpenUSD (3/3 real)</span>
           <span class="badge">Handover 6/6</span>
           <span class="badge">Autocolisión Cámara-Brazo</span>
-          <span class="badge">Migración ZED 2i</span>
+          <span class="badge">ZED 2i: calibración pendiente</span>
         </div>
       </div>
       <a class="cta" href="https://github.com/Lich00o/Ensamblador_lite6" target="_blank" rel="noopener">
@@ -456,7 +455,7 @@
           <div class="stage done">
             <div class="stage-head">
               <span class="stage-title">Etapa 0 — Base de visión, calibración Hand-Eye y soporte</span>
-              <span class="pill done">✅ Completada en robot real</span>
+              <span class="pill done">✅ Completada en robot real (Orbbec)</span>
             </div>
             <p>Calibración automática cámara-robot (<strong>1.93 mm</strong> RMS; <strong>≤ 0.35 mm</strong> cámara→ventosa con corrección afín), seguimiento fluido de personas 6-DOF (YOLO26n-pose, ByteTrack, OSNet-AIN Re-ID, Kalman 3D, Ruckig) y adaptador paramétrico v3 impreso y montado.</p>
           </div>
@@ -464,7 +463,7 @@
           <div class="stage done">
             <div class="stage-head">
               <span class="stage-title">Etapa 1 — Pick &amp; Place con ventosa y Handover</span>
-              <span class="pill done">✅ Validada en sim y robot real</span>
+              <span class="pill done">✅ Validada en sim y robot real (Orbbec)</span>
             </div>
             <p>Máquina de estados de agarre con Vacuum Gripper Lite. <strong>30/30</strong> transferencias en Gazebo (0.01 mm), pick real con reposicionamiento de <strong>0.3 mm</strong>, apilado y <strong>6/6 entregas a persona</strong> detectando contacto por par J1–J3 (&gt; 1.5 N·m).</p>
           </div>
@@ -472,7 +471,7 @@
           <div class="stage done">
             <div class="stage-head">
               <span class="stage-title">Etapa 2 — Mesa de trabajo y barrido aéreo calibrado</span>
-              <span class="pill done">✅ Validada en robot real</span>
+              <span class="pill done">✅ Validada en robot real (Orbbec)</span>
             </div>
             <p>Marco <code>workbench</code> en placa metálica (<code>z = 0</code>), tablero ChArUco de referencia, barrido aéreo automático del área de trabajo (hasta 6 vistas a 0.435 m) y chequeo de autocolisión cámara-brazo + rango seguro de cables.</p>
           </div>
@@ -482,7 +481,7 @@
               <span class="stage-title">Etapa 3 — Pose y profundidad de piezas sobre la mesa (Migración ZED 2i)</span>
               <span class="pill wip">🟡 En curso</span>
             </div>
-            <p>Segmentación por color y ajuste de silueta funcionando en RGB. En transición a <strong>Stereolabs ZED 2i</strong> (profundidad mínima <strong>0.30 m</strong> vs. 0.60 m de la Orbbec, menor peso 230 g y FOV 100°) para integrar medición real de altura y pose.</p>
+            <p>Segmentación por color y ajuste de silueta funcionando en RGB. En transición a <strong>Stereolabs ZED 2i</strong> (profundidad mínima <strong>0.30 m</strong> vs. 0.60 m de la Orbbec, menor peso 230 g y FOV 100°) para integrar medición real de altura y pose. <strong>Con la ZED aún hay error al tomar y dejar piezas</strong>: falta resolver su calibración hand-eye en el robot real.</p>
             <div class="crit"><strong>Criterio de aceptación:</strong> pose de la pieza con error ≤ 3 mm y ≤ 3°.</div>
           </div>
 
@@ -498,7 +497,7 @@
           <div class="stage wip">
             <div class="stage-head">
               <span class="stage-title">Etapa 5 — STEP / OpenUSD → Plan de montaje autónomo</span>
-              <span class="pill wip">✅ 1.ª versión 3/3 en robot real · 🟡 Midiendo precisión</span>
+              <span class="pill wip">✅ 1.ª versión 3/3 en robot real (Orbbec) · 🟡 Midiendo precisión</span>
             </div>
             <p>Conversión <code>.STEP</code>/<code>.FCStd</code> → OpenUSD (<code>UsdPhysics</code>), orden por contactos y gravedad, factibilidad con ventosa e IK continua. <strong>Pirámide de 3 cubos PLA armada completa (3/3) en el robot real.</strong> Pendiente medir error cuantitativo por pieza y generalizar geometrías.</p>
             <div class="crit"><strong>Criterio de aceptación:</strong> ensamblar 3–4 bloques en robot real con error ≤ 3 mm por pieza.</div>
@@ -518,7 +517,7 @@
     <!-- TAB 4: ARCHITECTURE & RESULTS -->
     <section id="tab-arch" class="tab-panel">
       <div class="card" style="margin-bottom: 18px;">
-        <h2>Flujo del sistema (validado en robot real)</h2>
+        <h2>Flujo del sistema (validado en robot real con Orbbec)</h2>
         <div class="flow">1. Percepción / Interacción ─► Seguimiento 6-DOF (YOLO26n-pose + ByteTrack + OSNet-AIN + Kalman 3D + Ruckig)
                                Entrega a persona (handover): contacto por par J1–J3 &gt; 1.5 N·m (6/6 sin error)
 
@@ -531,7 +530,7 @@
       </div>
 
       <div class="card" style="margin-bottom: 18px;">
-        <h2>Estado actual de módulos (Dic. 2026)</h2>
+        <h2>Verificaciones con la Orbbec Astra Pro Plus — ✅ validada (Dic. 2026)</h2>
         <table>
           <thead>
             <tr><th>Módulo</th><th>Descripción técnica</th><th>Estado / Métricas</th></tr>
@@ -558,9 +557,46 @@
               <td>✅ Robot real: <strong>pirámide 3/3 armada</strong> (cubos PLA 30 mm, holgura 1.5 mm)</td>
             </tr>
             <tr>
-              <td><strong>Adaptadores CAD + Migración ZED 2i</strong></td>
-              <td>Orbbec v3 montado (0.658 kg). Soporte ZED 2i montado en el robot; reduce peso (310→230 g), amplía FOV (66°→100°) y baja profundidad mín. (0.6→0.3 m)</td>
-              <td>🟡 Driver en Docker y primer agarre real (cubo devuelto a <strong>1.2 mm</strong>); hand-eye probado en simulación (355 corridas), falta calibrar en el robot real</td>
+              <td><strong>Adaptador CAD Orbbec + ventosa</strong></td>
+              <td>Soporte paramétrico v3 impreso; herramienta completa de 0.658 kg</td>
+              <td>✅ Impreso, montado y probado en el robot real</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card" style="margin-bottom: 18px;">
+        <h2>Verificaciones con la ZED 2i — 🟡 en curso, sin validar</h2>
+        <p class="sub">La calibración hand-eye en el robot real <strong>todavía no está bien resuelta</strong>: sigue habiendo error al tomar y dejar piezas en un lugar determinado. Los resultados de la Orbbec no se aplican a esta cámara.</p>
+        <table>
+          <thead>
+            <tr><th>Verificación</th><th>Descripción técnica</th><th>Estado</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Soporte y driver</strong></td>
+              <td>Soporte CAD con ventosa montado en el robot; ZED SDK + <code>zed-ros2-wrapper</code> en Docker</td>
+              <td>✅ Funcionando</td>
+            </tr>
+            <tr>
+              <td><strong>Calibración Hand-Eye en simulación</strong></td>
+              <td>355 corridas en Gazebo con error de montaje, tablero y ruido variables</td>
+              <td>✅ Solo simulación; no demuestra la exactitud real</td>
+            </tr>
+            <tr>
+              <td><strong>Calibración Hand-Eye en el robot real</strong></td>
+              <td>Aceptación: &lt; 2 mm y &lt; 0.3° RMS</td>
+              <td>❌ Pendiente de resolver</td>
+            </tr>
+            <tr>
+              <td><strong>Tomar y dejar piezas en un lugar determinado</strong></td>
+              <td>Prueba aislada: un cubo devuelto a 1.2 mm usando un ArUco fijo como referencia, sin hand-eye calibrada</td>
+              <td>❌ Aún con error; meta ≤ 3 mm</td>
+            </tr>
+            <tr>
+              <td><strong>Seguimiento, handover y ensamble 3/3</strong></td>
+              <td>Repetir las pruebas hechas con la Orbbec</td>
+              <td>⏳ Sin validar con ZED</td>
             </tr>
           </tbody>
         </table>
@@ -570,7 +606,7 @@
         <h2>Hardware y comparación de cámara</h2>
         <table>
           <thead>
-            <tr><th>Parámetro</th><th>Orbbec Astra Pro Plus (actual)</th><th>Stereolabs ZED 2i 2.1 mm (en migración)</th></tr>
+            <tr><th>Parámetro</th><th>Orbbec Astra Pro Plus (validada)</th><th>Stereolabs ZED 2i 2.1 mm (sin validar)</th></tr>
           </thead>
           <tbody>
             <tr><td>Campo horizontal (1280×720)</td><td>66°</td><td>~100° (<code>fx</code> = 534 px)</td></tr>
@@ -590,7 +626,7 @@
           </figure>
           <figure class="shot">
             <img src="assets/images/sim_dbg.png" alt="Detección ChArUco" />
-            <p><strong>Calibración Hand-Eye:</strong> detección de esquinas ChArUco con RMSE de 0.03 px en simulación (1.9 mm en robot real).</p>
+            <p><strong>Calibración Hand-Eye:</strong> detección de esquinas ChArUco con RMSE de 0.03 px en simulación (1.9 mm en robot real con Orbbec).</p>
           </figure>
           <figure class="shot">
             <img src="assets/images/sim_person_track.png" alt="Seguimiento visual en Gazebo" />

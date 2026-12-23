@@ -13,11 +13,28 @@ monta en la mesa de trabajo siguiendo un ensamble en STEP**.
                   pick & place con ventosa ──► el ensamble queda armado en la mesa
 ```
 
-Estado: **la base de visión y control funciona en el robot real**: calibración cámara-robot,
+Estado: **la base de visión y control funciona en el robot real con la Orbbec**: calibración cámara-robot,
 seguimiento de personas y adaptador de herramienta. El montaje desde STEP es la etapa en curso. Ver
 [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
+## Verificaciones por cámara
+
+Los resultados de una cámara no valen para la otra: cada una necesita su propia calibración hand-eye.
+
+| Verificación | Orbbec Astra Pro Plus | ZED 2i |
+|---|---|---|
+| Soporte montado y driver | ✅ | ✅ |
+| Hand-eye en simulación | ✅ | ✅ 355 corridas |
+| Hand-eye en el robot real | ✅ 1.93 mm RMS | ❌ Aún no resuelta |
+| Tomar y dejar en un lugar determinado | ✅ | ❌ Todavía hay error |
+| Entrega a persona | ✅ 6/6 | ⏳ Sin validar |
+| Ensamble desde STEP (pirámide de 3 cubos) | ✅ 3/3 | ⏳ Sin validar |
+
+Detalle de la ZED 2i en [`docs/CAMARA_ZED2I.md`](docs/CAMARA_ZED2I.md).
+
 ## Módulos
+
+Los estados de "robot real" de esta tabla son con la Orbbec.
 
 | Módulo | Qué hace | Estado |
 |---|---|---|
@@ -80,7 +97,7 @@ y calibrar (`docs/CALIBRACION_HANDEYE.md`).
 | [`docs/PLAN_PENDIENTE.md`](docs/PLAN_PENDIENTE.md) | Bitácora técnica: fases de validación, mediciones y causas de los problemas resueltos |
 | [`docker/README.md`](docker/README.md) | Entorno Docker y simulación |
 | [`cad/adaptador_orbbec/README.md`](cad/adaptador_orbbec/README.md) | Adaptador: geometría, impresión y carga |
-| [`docs/CAMARA_ZED2I.md`](docs/CAMARA_ZED2I.md) | Usar la ZED 2i en lugar de la Orbbec (en preparación) |
+| [`docs/CAMARA_ZED2I.md`](docs/CAMARA_ZED2I.md) | Usar la ZED 2i en lugar de la Orbbec (calibración real sin resolver) |
 | [`cad/adaptador_zed2i/README.md`](cad/adaptador_zed2i/README.md) | Adaptador ZED 2i: geometría y verificaciones (montado en el robot) |
 
 ## Seguridad

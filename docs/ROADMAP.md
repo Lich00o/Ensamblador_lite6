@@ -21,7 +21,10 @@
 
 Cada etapa produce algo usable por sí solo.
 
-### 0. Base (hecho)
+### 0. Base (hecho con la Orbbec)
+
+> Con la ZED 2i la calibración en el robot real sigue sin resolverse y hay error al tomar y dejar piezas
+> (`docs/CAMARA_ZED2I.md`).
 
 - Calibración hand-eye automática (`auto_calibrator`), con 1.9 mm en el robot real.
 - Seguimiento de personas fluido, con IDs y re-ID (`person_tracker`, `docs/ARQUITECTURA_SEGUIMIENTO.md`).
@@ -57,7 +60,7 @@ Cada etapa produce algo usable por sí solo.
 
 ### 5. STEP → plan de montaje
 
-> **2026-12-09: primera versión validada en el robot real** (pirámide de 3 cubos desde STEP → USD,
+> **2026-12-09: primera versión validada en el robot real con la Orbbec** (pirámide de 3 cubos desde STEP → USD,
 > inventario por color con vista aérea, 3/3 piezas colocadas). Detalle y pendientes en `docs/ENSAMBLE_USD.md`.
 > Falta medir el error por pieza contra la aceptación de abajo.
 
