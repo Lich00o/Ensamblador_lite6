@@ -17,6 +17,14 @@ Estado: **la base de visión y control funciona en el robot real con la Orbbec**
 seguimiento de personas y adaptador de herramienta. El montaje desde STEP es la etapa en curso. Ver
 [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
+## Mesa de trabajo
+
+[![Mesa del robot en perspectiva, superior, frontal y lateral](docs/img/mesa_vistas.png)](https://lichoo-ensamblador-lite6.static.hf.space/index.html#mesa)
+
+Recreación 3D de la escena de Gazebo (`pick_place.sdf`), copiada de la mesa real medida el 2026-12-02. En verde, la
+zona de recogida; en claro, la de armado. Versión interactiva en el
+[Space de Hugging Face](https://lichoo-ensamblador-lite6.static.hf.space/index.html#mesa).
+
 ## Verificaciones por cámara
 
 Los resultados de una cámara no valen para la otra: cada una necesita su propia calibración hand-eye.

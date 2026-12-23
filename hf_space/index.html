@@ -134,6 +134,37 @@
       pointer-events: none;
     }
 
+    /* Mesa de trabajo: 4 vistas sobre un solo canvas */
+    .mesa-views {
+      position: relative;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      grid-auto-rows: 330px;
+      gap: 6px;
+      border-radius: 10px;
+      overflow: hidden;
+      background: #263449;
+      border: 1px solid var(--border);
+    }
+    .mesa-views canvas { position: absolute; inset: 0; pointer-events: none; }
+    .mesa-view { position: relative; }
+    .mesa-view.libre { cursor: grab; }
+    .mesa-view span {
+      position: absolute;
+      top: 8px;
+      left: 10px;
+      z-index: 1;
+      font-size: 0.76rem;
+      color: #e2e8f0;
+      background: rgba(15,23,42,0.8);
+      padding: 3px 9px;
+      border-radius: 6px;
+      pointer-events: none;
+    }
+    .mesa-views.una { grid-template-columns: 1fr; grid-auto-rows: 560px; }
+    .mesa-views.una .mesa-view:not(.sel) { display: none; }
+    @media (max-width: 640px) { .mesa-views:not(.una) { grid-auto-rows: 210px; } .mesa-views.una { grid-auto-rows: 380px; } }
+
     /* Controls */
     .ctrl-group { margin-bottom: 14px; }
     .ctrl-label {
@@ -328,9 +359,10 @@
 
     <nav class="tabs" role="tablist">
       <button class="tab-btn active" data-tab="sim">1. Simulador 6-DOF Lite 6</button>
-      <button class="tab-btn" data-tab="cad">2. Visor 3D CAD (.STL)</button>
-      <button class="tab-btn" data-tab="roadmap">3. Etapas y Objetivo Final</button>
-      <button class="tab-btn" data-tab="arch">4. Arquitectura y Resultados</button>
+      <button class="tab-btn" data-tab="mesa">2. Mesa de trabajo</button>
+      <button class="tab-btn" data-tab="cad">3. Visor 3D CAD (.STL)</button>
+      <button class="tab-btn" data-tab="roadmap">4. Etapas y Objetivo Final</button>
+      <button class="tab-btn" data-tab="arch">5. Arquitectura y Resultados</button>
     </nav>
 
     <!-- TAB 1: 6-DOF SIMULATOR -->
@@ -383,7 +415,48 @@
       </div>
     </section>
 
-    <!-- TAB 2: CAD STL VIEWER -->
+    <!-- MESA DE TRABAJO -->
+    <section id="tab-mesa" class="tab-panel">
+      <div class="card">
+        <h2>Mesa de trabajo del robot en varias perspectivas</h2>
+        <p class="sub">
+          Escena de la simulación de Gazebo (<code>pick_place.sdf</code>), copiada de la mesa real medida el 2026-12-02.
+          Brazo con la Orbbec y la ventosa. Es una recreación 3D, no una foto ni el estado actual del robot.
+        </p>
+        <div class="btn-row" id="mesa-vistas" style="margin: 0 0 12px;">
+          <button class="btn active" data-vista="todas">4 vistas</button>
+          <button class="btn" data-vista="libre">Perspectiva</button>
+          <button class="btn" data-vista="superior">Superior</button>
+          <button class="btn" data-vista="frontal">Frontal</button>
+          <button class="btn" data-vista="lateral">Lateral</button>
+        </div>
+        <div id="mesa-viewport" class="mesa-views">
+          <div class="mesa-view libre" data-vista="libre"><span>Perspectiva · arrastra para rotar</span></div>
+          <div class="mesa-view" data-vista="superior"><span>Superior</span></div>
+          <div class="mesa-view" data-vista="frontal"><span>Frontal · desde la persona</span></div>
+          <div class="mesa-view" data-vista="lateral"><span>Lateral</span></div>
+        </div>
+        <div class="btn-row" id="mesa-poses">
+          <button class="btn active" data-pose="reposo">Brazo en reposo</button>
+          <button class="btn" data-pose="recogida">Sobre la recogida</button>
+          <button class="btn" data-pose="armado">Sobre el armado</button>
+        </div>
+        <p id="mesa-estado" class="sub" style="margin: 12px 0 0;">Cargando modelos…</p>
+        <table>
+          <thead><tr><th>Elemento</th><th>Posición del centro (x, y) desde la base</th><th>Tamaño</th></tr></thead>
+          <tbody>
+            <tr><td>Mesa con placa metálica</td><td>(0, 0) mm</td><td>800 × 800 mm</td></tr>
+            <tr><td>Zona de recogida (cinta verde)</td><td>(270, 237.5) mm</td><td>120 × 145 mm</td></tr>
+            <tr><td>Zona de armado (cinta clara)</td><td>(265, −230) mm</td><td>110 × 140 mm</td></tr>
+            <tr><td>Tablero ChArUco</td><td>(296, −4) mm</td><td>170 × 230 mm</td></tr>
+            <tr><td>Alcance con la ventosa vertical (líneas celestes)</td><td>Radio de 100 a 425 mm</td><td>—</td></tr>
+          </tbody>
+        </table>
+        <p class="sub" style="margin: 12px 0 0;">Mallas del Lite 6 y de la ventosa: © UFACTORY Inc., <a href="assets/mesa/LICENSE_UFACTORY.txt">licencia BSD</a>.</p>
+      </div>
+    </section>
+
+    <!-- TAB: CAD STL VIEWER -->
     <section id="tab-cad" class="tab-panel">
       <div class="grid-2">
         <div class="card">
@@ -648,6 +721,7 @@
     const tabBtns = document.querySelectorAll('.tab-btn');
     const tabPanels = document.querySelectorAll('.tab-panel');
     let cadInitialized = false;
+    let mesa = null;
 
     tabBtns.forEach(btn => {
       btn.addEventListener('click', () => {
@@ -659,6 +733,7 @@
           initCadViewer();
           cadInitialized = true;
         }
+        if (btn.dataset.tab === 'mesa' && !mesa) mesa = initMesa();
         window.dispatchEvent(new Event('resize'));
       });
     });
@@ -683,7 +758,7 @@
 
     const JOINT_FIXED_MATS = LITE6_JOINTS.map(j => {
       const m = new THREE.Matrix4();
-      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(j.rpy[0], j.rpy[1], j.rpy[2], 'XYZ'));
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(j.rpy[0], j.rpy[1], j.rpy[2], 'ZYX'));
       m.compose(new THREE.Vector3(...j.xyz), q, new THREE.Vector3(1, 1, 1));
       return m;
     });
@@ -966,7 +1041,7 @@
     updateArm();
 
     // -------------------------------------------------------------------------
-    // Three.js CAD STL Viewer (lazy initialized on Tab 2)
+    // Three.js CAD STL Viewer (se inicia al abrir su pestaña)
     // -------------------------------------------------------------------------
     let cadRenderer, cadCamera, cadControls, cadScene, cadMesh;
     let cadWireframe = false;
@@ -1049,6 +1124,189 @@
       cadControls.update();
     });
 
+    // -------------------------------------------------------------------------
+    // Mesa de trabajo (medidas de src/lite6_handeye/sim/worlds/pick_place.sdf, en metros y marco link_base)
+    // -------------------------------------------------------------------------
+    const MESA_POSES = {   // reposo: READY de sim_gazebo.launch.py; las otras, IK con la ventosa vertical
+      reposo: [0, 0.2, 1.0, 0, 0.8, 0],
+      recogida: [0.72145, 0.92760, 1.52089, 0, 0.59329, 0],   // punta en (270, 237.5, 90) mm
+      armado: [-0.71481, 0.80349, 1.45139, 0, 0.64789, 0],    // punta en (265, -230, 120) mm
+    };
+
+    function initMesa() {
+      const cont = document.getElementById('mesa-viewport');
+      const estado = document.getElementById('mesa-estado');
+      const panel = document.getElementById('tab-mesa');
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x0d1526);
+      scene.add(new THREE.HemisphereLight(0xffffff, 0x64748b, 1.5));
+      const sun = new THREE.DirectionalLight(0xffffff, 1.8);
+      sun.position.set(1.2, 2.5, 1.0);
+      scene.add(sun);
+      const root = new THREE.Group();          // ROS z-arriba -> three y-arriba
+      root.rotation.x = -Math.PI / 2;
+      scene.add(root);
+
+      const mat = (color, metalness = 0.1, roughness = 0.6) => new THREE.MeshStandardMaterial({ color, metalness, roughness });
+      const box = (sx, sy, sz, x, y, z, m, parent = root) => {
+        const b = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), m);
+        b.position.set(x, y, z);
+        parent.add(b);
+        return b;
+      };
+      box(0.8, 0.8, 0.05, 0, 0, -0.025, mat(0x9ea3a8, 0.2, 0.55));
+      const zona = (cx, cy, w, h, color) => {   // marco de cinta de 18 mm
+        const m = mat(color), t = 0.018;
+        for (const s of [-1, 1]) {
+          box(w, t, 0.001, cx, cy + s * (h - t) / 2, 0.0005, m);
+          box(t, h - 2 * t, 0.001, cx + s * (w - t) / 2, cy, 0.0005, m);
+        }
+      };
+      zona(0.27, 0.2375, 0.120, 0.145, 0x2f9e44);
+      zona(0.265, -0.23, 0.110, 0.140, 0xe9e4cf);
+      box(0.03, 0.03, 0.03, 0.27, 0.2375, 0.015, mat(0x26a63a)).rotation.z = 0.30;
+
+      for (const r of [0.10, 0.425]) {
+        const pts = [];
+        for (let k = 0; k <= 96; k++) {
+          const a = k / 96 * 2 * Math.PI, x = r * Math.cos(a), y = r * Math.sin(a);
+          if (Math.max(Math.abs(x), Math.abs(y)) <= 0.4) pts.push(new THREE.Vector3(x, y, 0.0015));
+          else pts.push(null);
+        }
+        const seg = [];
+        for (let k = 0; k < 96; k++) if (pts[k] && pts[k + 1]) seg.push(pts[k], pts[k + 1]);
+        root.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(seg),
+          new THREE.LineBasicMaterial({ color: 0x0284c7 })));
+      }
+
+      let faltan = 11;
+      const fallas = [];
+      const listo = (nombre, ok) => {
+        if (!ok) fallas.push(nombre);
+        if (--faltan === 0) {
+          estado.textContent = fallas.length ? 'No se pudo cargar: ' + fallas.join(', ') : 'Modelos cargados.';
+          cont.dataset.listo = fallas.length ? 'error' : 'ok';
+        }
+      };
+      new THREE.TextureLoader().load('assets/mesa/charuco.png', tex => {
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = 8;
+        const b = new THREE.Mesh(new THREE.PlaneGeometry(0.170, 0.230), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9 }));
+        b.position.set(0.296, -0.004, 0.001);
+        b.rotation.z = 0.0122;
+        root.add(b);
+        listo('charuco', true);
+      }, undefined, () => listo('charuco', false));
+
+      const pieza = (nombre, parent, m, z = 0) => stlLoader.load(`assets/mesa/${nombre}.stl`, geo => {
+        const p = new THREE.Mesh(geo, m);
+        p.position.z = z;
+        parent.add(p);
+        listo(nombre, true);
+      }, undefined, () => listo(nombre, false));
+      const blanco = mat(0xe8ebee, 0.15, 0.45);
+      pieza('link_base', root, blanco);
+      const links = JOINT_FIXED_MATS.map((_, i) => {
+        const g = new THREE.Group();
+        g.matrixAutoUpdate = false;
+        root.add(g);
+        pieza('link' + (i + 1), g, i === 5 ? mat(0xb8bec5, 0.5, 0.35) : blanco);
+        return g;
+      });
+      pieza('soporte_camara', links[5], mat(0xf59e0b));
+      pieza('orbbec_astra_pro_plus', links[5], mat(0x1f2937, 0.2, 0.5));
+      pieza('vacuum_gripper_lite', links[5], mat(0xcbd5e1), 0.01);
+
+      let q = MESA_POSES.reposo.slice(), qIni = q, qFin = q, t0 = -1e9;
+      const poner = () => {
+        const T = new THREE.Matrix4(), rz = new THREE.Matrix4();
+        links.forEach((g, i) => {
+          T.multiply(JOINT_FIXED_MATS[i]).multiply(rz.makeRotationZ(q[i]));
+          g.matrix.copy(T);
+          g.matrixWorldNeedsUpdate = true;
+        });
+      };
+      poner();
+
+      // Vistas: cada <div> marca su recorte del canvas. Ortográficas: semialto (m) y centro (three).
+      const canvas = new THREE.WebGLRenderer({ antialias: true });
+      canvas.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      cont.prepend(canvas.domElement);
+      const orto = (pos, centro, up, alto) => {
+        const c = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 10);
+        c.position.set(...pos);
+        c.up.set(...up);
+        c.lookAt(...centro);
+        c.userData.alto = alto;
+        return c;
+      };
+      const libre = new THREE.PerspectiveCamera(40, 1, 0.02, 20);
+      libre.position.set(1.22, 0.92, 0.98);
+      const cams = {
+        libre,
+        superior: orto([0, 3, 0], [0, 0, 0], [1, 0, 0], 0.45),              // +x (persona) hacia arriba
+        frontal: orto([3, 0.27, 0], [0, 0.27, 0], [0, 1, 0], 0.36),
+        lateral: orto([0, 0.27, 3], [0, 0.27, 0], [0, 1, 0], 0.36),         // desde -y: +x a la derecha
+      };
+      const divs = [...cont.querySelectorAll('.mesa-view')];
+      const ctl = new OrbitControls(libre, divs[0]);
+      ctl.target.set(0.08, 0.16, 0);
+      ctl.enableDamping = true;
+      ctl.minDistance = 0.4;
+      ctl.maxDistance = 3;
+      ctl.maxPolarAngle = Math.PI / 2;
+
+      const activar = (fila, btn) => fila.querySelectorAll('.btn').forEach(b => b.classList.toggle('active', b === btn));
+      const filaV = document.getElementById('mesa-vistas'), filaP = document.getElementById('mesa-poses');
+      filaV.addEventListener('click', e => {
+        const v = e.target.dataset.vista;
+        if (!v) return;
+        activar(filaV, e.target);
+        cont.classList.toggle('una', v !== 'todas');
+        divs.forEach(d => d.classList.toggle('sel', d.dataset.vista === v));
+      });
+      filaP.addEventListener('click', e => {
+        const p = MESA_POSES[e.target.dataset.pose];
+        if (!p) return;
+        activar(filaP, e.target);
+        qIni = q.slice(); qFin = p; t0 = performance.now();
+      });
+
+      let ancho = 0, alto = 0;
+      return () => {
+        if (!panel.classList.contains('active')) return;
+        const u = Math.min(1, (performance.now() - t0) / 1600);
+        if (q !== qFin) {
+          const s = u * u * (3 - 2 * u);
+          q = u >= 1 ? qFin : qIni.map((a, i) => a + (qFin[i] - a) * s);
+          poner();
+        }
+        ctl.update();
+        const W = cont.clientWidth, Hh = cont.clientHeight;
+        if (W !== ancho || Hh !== alto) { canvas.setSize(W, Hh); ancho = W; alto = Hh; }
+        canvas.setScissorTest(false);
+        canvas.setClearColor(0x263449);
+        canvas.clear();
+        canvas.setScissorTest(true);
+        for (const d of divs) {
+          const w = d.clientWidth, h = d.clientHeight;
+          if (!w || !h) continue;
+          const c = cams[d.dataset.vista], x = d.offsetLeft, y = Hh - d.offsetTop - h;
+          if (c.isOrthographicCamera) {
+            const a = Math.max(c.userData.alto, 0.45 * h / w);   // que siempre entre el ancho de la mesa
+            c.top = a; c.bottom = -a; c.right = a * w / h; c.left = -c.right;
+          } else c.aspect = w / h;
+          c.updateProjectionMatrix();
+          canvas.setViewport(x, y, w, h);
+          canvas.setScissor(x, y, w, h);
+          canvas.render(scene, c);
+        }
+      };
+    }
+
+    // Enlace directo a una pestaña: #mesa, #cad, #roadmap, #arch
+    document.querySelector(`.tab-btn[data-tab="${CSS.escape(location.hash.slice(1))}"]`)?.click();
+
     // Resize & Render loop
     window.addEventListener('resize', () => {
       if (armEl.clientWidth > 0) {
@@ -1076,6 +1334,7 @@
         slZ.value = (0.58 + 0.22 * Math.cos(t * 1.3)).toFixed(2);
         updateArm();
       }
+      if (mesa) mesa();
       armControls.update();
       armRenderer.render(armScene, armCamera);
       if (cadInitialized) {
