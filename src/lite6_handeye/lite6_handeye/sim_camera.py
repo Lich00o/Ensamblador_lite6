@@ -36,6 +36,32 @@ CAMERA_BOX_CENTER = (0.0, -0.0725, 0.016)
 CAMERA_BOX_SIZE = (0.166, 0.036, 0.059)
 
 
+# ZED 2i (lente 2.1 mm, HD1080, imagen izquierda rectificada): fx de camera_info de la cámara real.
+# La profundidad estéreo sale con la misma óptica; se simula a baja resolución (solo la usa la nube).
+ZED_2I = dict(width=1920, height=1080, hfov=2.0 * np.arctan(1920 / (2.0 * 1060.1)),
+              depth_width=640, depth_height=360)
+ZED_X_PRIOR = (0.060, -0.070, 0.040, 0.0, 0.0, np.pi)      # link_eef -> óptico izquierdo (CAD del soporte)
+# cámara + bandeja + conector USB-C trasero
+ZED_BOX_CENTER = (0.0, -0.070, -0.001)
+ZED_BOX_SIZE = (0.183, 0.038, 0.088)
+
+
+def zed_body_snippet(parent='link_eef', link='camera_body'):
+    """Cuerpo de la ZED 2i como caja (el soporte va aparte, en other_geometry_link)."""
+    c = ' '.join(f'{v:.4f}' for v in ZED_BOX_CENTER)
+    b = ' '.join(f'{v:.4f}' for v in ZED_BOX_SIZE)
+    return f"""
+  <link name="{link}">
+    <inertial><origin xyz="0 -0.070 0.022"/><mass value="0.23"/>
+      <inertia ixx="4.6e-5" ixy="0" ixz="0" iyy="6.2e-4" iyz="0" izz="6.1e-4"/></inertial>
+    <visual><origin xyz="0 -0.070 0.021"/><geometry><box size="0.1755 0.0311 0.0378"/></geometry>
+      <material name="camera_black"><color rgba="0.12 0.12 0.12 1"/></material></visual>
+    <collision><origin xyz="{c}"/><geometry><box size="{b}"/></geometry></collision>
+  </link>
+  <joint name="{link}_joint" type="fixed"><parent link="{parent}"/><child link="{link}"/></joint>
+"""
+
+
 def body_snippet(mesh_uri, parent='link_eef', link='camera_body'):
     """Cuerpo de la cámara (malla visual en el marco del flange + caja de colisión)."""
     c = ' '.join(f'{v:.4f}' for v in CAMERA_BOX_CENTER)

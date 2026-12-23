@@ -13,6 +13,10 @@ from lite6_handeye import sim_camera, sim_vacuum
 SOPORTE = 'package://lite6_handeye/sim/meshes/soporte_camara.stl'
 CAMARA = 'package://lite6_handeye/sim/meshes/orbbec_astra_pro_plus.stl'
 VENTOSA = 'package://xarm_description/meshes/vacuum_gripper/lite/visual/vacuum_gripper_lite.dae'
+# TWIN_CAMERA=zed2i: soporte y cuerpo de la ZED 2i en vez de los de la Orbbec
+ZED = os.environ.get('TWIN_CAMERA', '') == 'zed2i'
+if ZED:
+    SOPORTE = 'package://lite6_handeye/sim/meshes/soporte_zed2i.stl'
 
 
 def build_urdf(desc: str) -> str:
@@ -32,7 +36,7 @@ def build_urdf(desc: str) -> str:
             '<joint name="soporte_camara_fix" type="fixed"><parent link="link_eef"/>'
             '<child link="soporte_camara"/><origin xyz="0 0 0"/></joint>'))
     if 'camera_body' not in desc:
-        desc = sim_camera.inject(desc, sim_camera.body_snippet(CAMARA))
+        desc = sim_camera.inject(desc, sim_camera.zed_body_snippet() if ZED else sim_camera.body_snippet(CAMARA))
     if 'vacuum_gripper_link' not in desc:
         desc = sim_camera.inject(desc, sim_vacuum.urdf_snippet(VENTOSA, []))
     # sin <gazebo> (no aporta a la vista y algunos visores se quejan)

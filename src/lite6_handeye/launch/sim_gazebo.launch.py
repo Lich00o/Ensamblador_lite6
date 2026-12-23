@@ -43,8 +43,9 @@ def _setup(context):
     cam = CAMERAS['sim']
 
     # --- X verdadero y ground truth
-    prior = node_params(params_file, 'handeye_auto_calibrator').get(
-        'x_prior_xyz_rpy', [0.0, -0.06, 0.04, 0.0, 0.0, 0.0])
+    zed = g('camera_model') == 'zed2i'
+    prior = (list(sim_camera.ZED_X_PRIOR) if zed else node_params(params_file, 'handeye_auto_calibrator').get(
+        'x_prior_xyz_rpy', [0.0, -0.06, 0.04, 0.0, 0.0, 0.0]))
     err = [float(v) for v in g('cam_error').split()]
     X_true, T_eef_link = sim_camera.true_transforms(prior, err)
     if g('camera_x').strip():
@@ -84,12 +85,15 @@ def _setup(context):
         # Soporte de cámara (CAD cuna + tapa, marco = link_eef, sin ventosa)
         # masa: soporte PLA ~105 g + 4 M4 con insertos 14 g
         add_other_geometry='true', geometry_type='mesh', geometry_mass='0.12',
-        geometry_mesh_filename='file://' + os.path.join(meshes, 'soporte_camara.stl'),
+        geometry_mesh_filename='file://' + os.path.join(
+            meshes, 'soporte_zed2i.stl' if zed else 'soporte_camara.stl'),
     ).to_moveit_configs()
-    spec = sim_camera.ASTRA_PRO_PLUS if g('camera_model') == 'astra_pro_plus' else {}
+    spec = dict({'astra_pro_plus': sim_camera.ASTRA_PRO_PLUS, 'zed2i': sim_camera.ZED_2I}.get(g('camera_model'), {}))
+    spec.update(rate=float(g('camera_rate')), depth_rate=float(g('depth_rate')), image_noise=float(g('image_noise')))
     desc = sim_camera.inject(
         moveit_config.robot_description['robot_description'],
-        sim_camera.body_snippet('file://' + os.path.join(meshes, 'orbbec_astra_pro_plus.stl'))
+        (sim_camera.zed_body_snippet() if zed else
+         sim_camera.body_snippet('file://' + os.path.join(meshes, 'orbbec_astra_pro_plus.stl')))
         + sim_camera.urdf_snippet(T_eef_link, topic='sim_camera', optical_frame=cam['optical_frame'],
                                   intrinsics=intrinsics, **spec)
         # control de posición: el robot no siente la gravedad (en pick_place.sdf sí las piezas)
@@ -179,7 +183,7 @@ def _setup(context):
                      arguments=[c, '--controller-manager', '/controller_manager'])
                 for c in ('joint_state_broadcaster', 'lite6_traj_controller')]
     goal = ('{trajectory: {joint_names: [joint1, joint2, joint3, joint4, joint5, joint6], '
-            f'points: [{{positions: {READY}, time_from_start: {{sec: 4}}}}]}}}}')
+            f'points: [{{positions: {[float(v) for v in g("ready").split()] or READY}, time_from_start: {{sec: 4}}}}]}}}}')
     go_ready = ExecuteProcess(
         cmd=['ros2', 'action', 'send_goal', '/lite6_traj_controller/follow_joint_trajectory',
              'control_msgs/action/FollowJointTrajectory', goal],
@@ -209,7 +213,7 @@ def _setup(context):
     return [
         SetEnvironmentVariable('GZ_SIM_RESOURCE_PATH', os.pathsep.join(filter(None, [
             os.path.join(share, 'sim', 'models'), os.environ.get('GZ_SIM_RESOURCE_PATH', '')]))),
-        gazebo, rsp, spawn, bridge, cam_tf, detector, moveit, *([vacuum_node] if vacuum else []),
+        gazebo, rsp, spawn, bridge, cam_tf, detector, moveit, *([vacuum_node] if pieces else []),
         RegisterEventHandler(OnProcessExit(target_action=spawn, on_exit=[spawners[0]])),
         RegisterEventHandler(OnProcessExit(target_action=spawners[0], on_exit=[spawners[1]])),
         RegisterEventHandler(OnProcessExit(target_action=spawners[1], on_exit=[go_ready])),
@@ -232,8 +236,14 @@ def generate_launch_description():
         DeclareLaunchArgument('cam_error', default_value='0.008 -0.005 0.006 0.035 -0.052 0.070'),
         DeclareLaunchArgument('ground_truth_file',
                               default_value=os.path.expanduser('~/.ros/lite6_handeye/sim_ground_truth.yaml')),
-        # astra_pro_plus: FOV y rango de profundidad del datasheet; generic: cámara anterior (H 86°)
+        # astra_pro_plus: FOV y rango de profundidad del datasheet; generic: cámara anterior (H 86°);
+        # zed2i: ZED 2i HD1080 con su soporte (ignora x_prior_xyz_rpy del YAML: usa ZED_X_PRIOR)
         DeclareLaunchArgument('camera_model', default_value='astra_pro_plus'),
+        DeclareLaunchArgument('ready', default_value='',
+                              description='Pose articular inicial (rad, separada por espacios); vacío = READY'),
+        DeclareLaunchArgument('camera_rate', default_value='15.0', description='Hz de la cámara RGB'),
+        DeclareLaunchArgument('depth_rate', default_value='5.0', description='Hz de la nube de puntos'),
+        DeclareLaunchArgument('image_noise', default_value='0.005', description='Ruido de imagen (0-1)'),
         # Óptica como la del robot real (vacío = cámara ideal con X = CAD + cam_error):
         DeclareLaunchArgument('camera_x', default_value='',
                               description='Calibración (eef_to_optical) que define dónde va la cámara, '

@@ -71,6 +71,11 @@ class AutoCalibrator(Node):
         d('follow_azimuth', True)      # el "arriba" de la cámara gira con el acimut
         d('seed', 0)
         d('min_eef_height', 0.15)      # z mínimo de link_eef sobre la mesa (prefiltro)
+        # z máximo de link_eef en las poses y en todo el trayecto (0 = sin límite). Más arriba que el barrido
+        # (cámara a 0.385 m, brida a 0.426 m) el cable de la ventosa choca con el brazo
+        d('max_eef_height', 0.0)
+        # rango absoluto seguro para los cables de la muñeca (pick_place.UNWIND_LIMITS), además de la ventana
+        d('wrist_abs_limit_deg', [178.0, 200.0])   # joint4, joint6
         d('settle_time', 1.0)
         d('samples_per_pose', 10)
         d('capture_timeout', 3.0)
@@ -190,6 +195,9 @@ class AutoCalibrator(Node):
         r.max_acceleration_scaling_factor = float(self.P('acceleration_scaling'))
         goal.planning_options.plan_only = False
         goal.planning_options.replan = False
+        hc = self._height_path_constraint()
+        if hc is not None:
+            r.path_constraints = hc
         return goal
 
     def _move(self, constraints, target_joints=None):
@@ -225,10 +233,32 @@ class AutoCalibrator(Node):
         """Limita el enrollado del cable de la cámara: muñeca cerca de la pose inicial."""
         c = Constraints()
         win = np.deg2rad(float(self.P('wrist_window_deg')))
+        lim = dict(zip(('joint4', 'joint6'), np.deg2rad(list(self.P('wrist_abs_limit_deg')))))
         for name, q0 in getattr(self, 'wrist_home', {}).items():
+            # intersección de la ventana alrededor de la pose inicial con el rango absoluto seguro
+            lo, hi = max(q0 - win, -lim.get(name, np.inf)), min(q0 + win, lim.get(name, np.inf))
             c.joint_constraints.append(JointConstraint(
-                joint_name=name, position=float(q0), tolerance_above=win, tolerance_below=win,
-                weight=1.0))
+                joint_name=name, position=float((lo + hi) / 2), tolerance_above=float((hi - lo) / 2),
+                tolerance_below=float((hi - lo) / 2), weight=1.0))
+        return c
+
+    def _height_path_constraint(self):
+        """link_eef bajo max_eef_height durante todo el trayecto (None si no hay límite)."""
+        zmax = float(self.P('max_eef_height'))
+        if zmax <= 0:
+            return None
+        zmin = float(self.P('table.z')) + 0.08
+        pc = PositionConstraint()
+        pc.header.frame_id = self.base
+        pc.link_name = self.eef
+        pc.constraint_region.primitives.append(SolidPrimitive(type=SolidPrimitive.BOX, dimensions=[2.0, 2.0, zmax - zmin]))
+        pose = Pose()
+        pose.position.z = (zmax + zmin) / 2.0
+        pose.orientation.w = 1.0
+        pc.constraint_region.primitive_poses.append(pose)
+        pc.weight = 1.0
+        c = Constraints(name='altura_max')
+        c.position_constraints.append(pc)
         return c
 
     def _ik(self, T_base_eef, joint_names, attempts=3):
@@ -421,8 +451,9 @@ class AutoCalibrator(Node):
                 azimuth_range_deg=float(self.P('azimuth_range_deg')),
                 follow_azimuth=bool(self.P('follow_azimuth')))
             zmin = float(self.P('table.z')) + float(self.P('min_eef_height'))
-            targets = [('pose', T) for T, _ in vps if T[2, 3] >= zmin]
-            log.info(f'{len(targets)}/{len(vps)} poses generadas sobre z>={zmin:.3f} m')
+            zmax = float(self.P('max_eef_height')) or np.inf
+            targets = [('pose', T) for T, _ in vps if zmin <= T[2, 3] <= zmax]
+            log.info(f'{len(targets)}/{len(vps)} poses generadas con link_eef en z {zmin:.3f}..{zmax:.3f} m')
 
         samples, reached = [], []
         for k, (kind, tgt) in enumerate(targets):

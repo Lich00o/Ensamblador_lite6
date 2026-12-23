@@ -49,6 +49,7 @@ from lite6_handeye import assembly_exec as aex
 from lite6_handeye import calib_io
 from lite6_handeye import cube_survey as cs
 from lite6_handeye import cube_watch as cw
+from lite6_handeye import depth_measure as dm
 from lite6_handeye import pick_place as pp
 from lite6_handeye import piece_detector as det
 from lite6_handeye.image_conv import image_to_numpy, to_bgr
@@ -90,7 +91,7 @@ class AssemblyExecutorNode(Node):
         d('start_step', 1)                    # retomar desde esta pieza (1 = todas); las anteriores ya están
         d('survey_only', False)                # solo vista aérea + inventario, sin agarrar nada
         # Vista aérea inicial (inventario de cubos de la mesa)
-        d('survey_view_m', 0.435)             # altura máx. de la cámara sobre la mesa (pose segura medida); si no hay IK baja de a 2.5 cm. A 0.475-0.525 la cámara choca con el brazo
+        d('survey_view_m', 0.385)             # altura máx. de la cámara sobre la mesa; si no hay IK baja de a 2.5 cm. 0.435 = máx. seguro medido (Orbbec). A 0.475-0.525 la cámara choca con el brazo
         d('pick_area_r_m', [0.15, 0.42])      # área de trabajo: radio mín./máx. desde la base (m)
         d('pick_area_deg', [-90.0, 90.0])     # área de trabajo: ángulo mín./máx. atan2(y, x) (grados)
         d('scan_edge_m', 0.03)                # borde de cada foto que no cuenta como visto (cubos cortados)
@@ -103,7 +104,22 @@ class AssemblyExecutorNode(Node):
         d('conf_residual_px', 6.0)            # ajuste de silueta máx. para identificar color desde arriba
         d('hue_tol', 10.0)                    # distancia de tono máx. (0-179) para identificar desde arriba
         d('confirm_height', False)            # exigir alto = múltiplo de la arista (solo con un alto confiable)
-        d('xy_correction', False)             # aplicar xy_correction.yaml (touch_test; fuera de su zona extrapola)
+        d('xy_correction', False)             # aplicar xy_correction_file (touch_test; fuera de su zona extrapola)
+        # cámara: por defecto la Orbbec. ZED 2i: zed2i_calib.yaml, zed2i_xy_correction.yaml,
+        # /zed/zed_node/rgb/color/rect/{image,camera_info} y la caja de sim_camera.ZED_BOX_*
+        d('calib_file', 'lite6_zed_calib.yaml')
+        d('xy_correction_file', 'xy_correction.yaml')
+        d('image_topic', '/camera/color/image_raw')
+        d('camera_info_topic', '/camera/color/camera_info')
+        d('camera_box_center', [0.0])         # caja de la cámara en link_eef para la autocolisión ([0.0] = Orbbec)
+        d('camera_box_size', [0.0])
+        d('obstacle_clearance_m', 0.012)      # holgura mín. cámara/ventosa - piezas ya colocadas al tomar/dejar
+        # profundidad registrada a la imagen (ZED: /zed/zed_node/depth/depth_registered, 32FC1 en m). Si se da,
+        # la vista de cerca mide el alto con la profundidad y toma el xy del centroide 3D de la cara superior.
+        # La ZED no mide a menos de ~0.3 m: near_view_m debe dejar la cara del cubo a más de eso.
+        d('depth_topic', '')
+        d('depth_xy', True)                   # usar el centroide 3D de la cara superior como posición
+        d('depth_xy_max_shift_m', 0.008)      # si difiere más que esto de la silueta RGB, se usa la RGB
 
         P = lambda n: self.get_parameter(n).value  # noqa: E731
         self.P = P
@@ -112,14 +128,19 @@ class AssemblyExecutorNode(Node):
         self.size = float(P('piece_size_m'))
 
         D = P('data_dir')
-        self.X = calib_io.tf_dict_to_T(calib_io.load_result(D + 'lite6_zed_calib.yaml')['eef_to_optical'])
+        self.X = calib_io.tf_dict_to_T(calib_io.load_result(D + P('calib_file'))['eef_to_optical'])
         self.r_lim = [float(v) for v in P('pick_area_r_m')]
         self.deg_lim = [float(v) for v in P('pick_area_deg')]
         # Autocolisión cámara-brazo: mallas de colisión del URDF (cache de la web del gemelo o /robot_description)
         self.sc = None
         try:
             from lite6_handeye.self_collision import SelfCollision
-            self.sc = SelfCollision.from_urdf(open(D + 'twin_robot_description.urdf').read(), spacing=0.006)
+            box = {}
+            if len(P('camera_box_center')) == 3 and len(P('camera_box_size')) == 3:
+                box = dict(box_center=[float(v) for v in P('camera_box_center')],
+                           box_size=[float(v) for v in P('camera_box_size')])
+                pp.CAMERA_BOX = (box['box_center'], box['box_size'])   # también para el chequeo de altura
+            self.sc = SelfCollision.from_urdf(open(D + 'twin_robot_description.urdf').read(), spacing=0.006, **box)
         except Exception as e:  # noqa: BLE001
             self.get_logger().warn(f'sin chequeo de autocolisión cámara-brazo: {e!r}')
         home = np.array(P('home_xy'), dtype=float)
@@ -128,7 +149,7 @@ class AssemblyExecutorNode(Node):
         if self.q_view is None:
             raise RuntimeError(f'sin IK para la vista de reposo sobre {home} a {P("wide_view_m"):.2f} m')
         self.piece_colors = cs.parse_piece_colors(str(P('piece_colors')))
-        self.xy_corr = yaml.safe_load(open(D + 'xy_correction.yaml')) if P('xy_correction') else None
+        self.xy_corr = yaml.safe_load(open(D + P('xy_correction_file'))) if P('xy_correction') else None
         self.scan_views, self.scan_key = None, None      # se planifica con camera_info (plan_scan)
         self.scan_lock = threading.Lock()
 
@@ -138,9 +159,13 @@ class AssemblyExecutorNode(Node):
         self.img = None
         self.info = None
         self.create_subscription(JointState, '/ufactory/joint_states', self._on_js, 50, callback_group=cb)
-        self.create_subscription(Image, '/camera/color/image_raw', lambda m: setattr(self, 'img', m), 1,
+        self.create_subscription(Image, P('image_topic'), lambda m: setattr(self, 'img', m), 1,
                                  callback_group=cb)
-        self.create_subscription(CameraInfo, '/camera/color/camera_info', lambda m: setattr(self, 'info', m), 1,
+        self.depth = None
+        if P('depth_topic'):
+            self.create_subscription(Image, P('depth_topic'), lambda m: setattr(self, 'depth', m), 1,
+                                     callback_group=cb)
+        self.create_subscription(CameraInfo, P('camera_info_topic'), lambda m: setattr(self, 'info', m), 1,
                                  callback_group=cb)
         self.ac = ActionClient(self, FollowJointTrajectory, '/lite6_traj_controller/follow_joint_trajectory',
                                callback_group=cb)
@@ -194,6 +219,93 @@ class AssemblyExecutorNode(Node):
                     continue
                 return q, float(h)
         return None, None
+
+    def view_q_from(self, xy, h, q_from):
+        """Vista con la cámara a h sobre xy, probando los giros de `view_yaw_offsets_deg`: la primera sin
+        chocar en la pose y con el traslado articular desde q_from holgado (o, si no, por la vista de reposo).
+        Si ninguna, la primera con IK (move_joint decide). (q, ok)."""
+        yaw = float(np.arctan2(xy[1], xy[0]))
+        first = None
+        for off in np.radians([float(v) for v in self.P('view_yaw_offsets_deg')]):
+            T_eef = det.observe_eef_pose(xy, float(h), self.X, self.table_z, yaw + off)
+            q_v, ok = pp.lite6_ik_6dof(T_eef, q_from)
+            if not ok:
+                continue
+            q_v = pp.unwind(q_v, q_from)
+            if not pp.within_limits(q_v):
+                continue
+            if self.sc is None:
+                return q_v, True
+            first = q_v if first is None else first
+            if self.sc.clearance(q_v)[0] < float(self.P('camera_clearance_m')):
+                continue
+            need = float(self.P('path_clearance_m'))
+            if self.sc.path_clearance(q_from, q_v, step_rad=0.05)[0] >= need or \
+                    min(self.sc.path_clearance(q_from, self.q_view, step_rad=0.05)[0],
+                        self.sc.path_clearance(self.q_view, q_v, step_rad=0.05)[0]) >= need:
+                return q_v, True
+        return (first, True) if first is not None else (None, False)
+
+    def obstacle_clearance(self, q):
+        """Distancia mín. (aprox., m) de la herramienta (caja de la cámara muestreada + ventosa) a las piezas
+        ya colocadas (cajas entre la mesa y su cara superior); +inf si no hay."""
+        if not getattr(self, 'placed', None):
+            return np.inf
+        if not hasattr(self, '_tool_pts'):
+            bc, bs = pp.CAMERA_BOX if pp.CAMERA_BOX is not None else (None, None)
+            pts = [p_[:3] for p_ in pp.tool_points(self.tcp)[8:]]      # ventosa y punta
+            if bc is not None:
+                g = [np.linspace(-0.5, 0.5, k) for k in (7, 3, 4)]
+                pts += [np.array(bc) + np.array(bs) * np.array([a_, b_, c_]) for a_ in g[0] for b_ in g[1] for c_ in g[2]]
+            else:
+                pts += [p_[:3] for p_ in pp.tool_points(self.tcp)[:8]]
+            self._tool_pts = np.c_[np.array(pts), np.ones(len(pts))]
+        P_ = (pp.lite6_fk(q) @ self._tool_pts.T).T[:, :3]
+        best = np.inf
+        for (cx, cy, yaw, top) in self.placed:
+            c, s_ = np.cos(yaw), np.sin(yaw)
+            dx, dy = P_[:, 0] - cx, P_[:, 1] - cy
+            u, v = np.abs(c * dx + s_ * dy), np.abs(-s_ * dx + c * dy)
+            h = self.size / 2
+            d = np.maximum.reduce([u - h, v - h, P_[:, 2] - top])       # <0: dentro de la pieza
+            best = min(best, float(d.min()))
+        return best
+
+    def best_tool_yaw(self, yaws, points, seed, ignore_last=False):
+        """Giro de herramienta (de `yaws`) con mayor holgura cámara-brazo en las IK de todos los `points`
+        (punta, herramienta vertical). Sin chequeo de autocolisión: el primero con IK."""
+        best = None
+        for yaw in yaws:
+            yaw = float(pp.wrap(yaw))
+            try:
+                q, qs = seed, []
+                for p_ in points:
+                    q = pp.solve(p_, yaw, q, self.tcp)
+                    qs.append(q)
+            except Exception:  # noqa: BLE001  sin IK con este giro
+                continue
+            obst = min(self.obstacle_clearance(q_) for q_ in (qs[:-1] if ignore_last else qs))
+            if obst < float(self.P('obstacle_clearance_m')):
+                self.log(f'    giro {np.degrees(yaw):.0f}°: la herramienta quedaría a {1000 * obst:.0f} mm de una pieza colocada')
+                continue
+            if self.sc is None:
+                return yaw
+            c = min(self.sc.clearance(q_)[0] for q_ in qs)
+            # el traslado articular hasta el primer punto también debe quedar holgado (directo o por la vista
+            # de reposo, como hace move_joint); los tramos en recta entre puntos van con la misma orientación
+            need = float(self.P('path_clearance_m'))
+            path = self.sc.path_clearance(seed, qs[0], step_rad=0.05)[0]
+            if path < need:
+                path = max(path, min(self.sc.path_clearance(seed, self.q_view, step_rad=0.05)[0],
+                                     self.sc.path_clearance(self.q_view, qs[0], step_rad=0.05)[0]))
+            key = (path >= need, min(c, path))
+            if best is None or key > best[0]:
+                best = (key, yaw, c, path)
+        if best is None:
+            raise Abort('sin IK con ningún giro de herramienta')
+        self.log(f'  giro de herramienta {np.degrees(best[1]):.0f}° (holgura cámara-brazo {1000 * best[2]:.0f} mm, '
+                 f'traslado {1000 * best[3]:.0f} mm)')
+        return best[1]
 
     def _plan_scan_bg(self):
         """Planifica el barrido apenas llega camera_info (tarda ~10 s por las IK), sin bloquear un armado."""
@@ -367,12 +479,49 @@ class AssemblyExecutorNode(Node):
         raw, enc = image_to_numpy(self.img)
         return to_bgr(raw, enc)
 
+    def grab_depth(self):
+        """Imagen de profundidad (m, float) recibida después de llamar; None si no hay en 3 s."""
+        self.depth = None
+        t = time.monotonic()
+        while self.depth is None:
+            if time.monotonic() - t > 3.0:
+                return None
+            time.sleep(0.02)
+        m = self.depth
+        d = np.frombuffer(m.data, dtype=np.float32 if m.encoding == '32FC1' else np.uint16).reshape(m.height, m.width)
+        return d.astype(np.float32) / (1000.0 if m.encoding != '32FC1' else 1.0)
+
+    def depth_refine(self, f, T, K):
+        """Alto y centroide de la cara superior con la profundidad estéreo (modifica f). Registra todo."""
+        dep = self.grab_depth()
+        if dep is None:
+            self.log('  3D: sin imagen de profundidad')
+            return
+        pts = dm.transform(T, dm.depth_to_points(dep, K, step=3, z_min=0.2, z_max=1.2))
+        r = dm.cube_height(pts, f['x'], f['y'], f['yaw'], self.size)
+        if r is None:
+            self.log(f'  3D: pocos puntos en la huella ({100 * dm.valid_fraction(dep):.0f} % válidos)')
+            return
+        f['height'] = r['height']
+        f['depth'] = r
+        msg = (f'  3D: alto {1000 * r["height"]:.1f} mm (cara {1000 * r["top_z"]:.1f}, mesa {1000 * r["table_z"]:.1f} mm, '
+               f'σ {1000 * r["top_std"]:.1f} mm, {r["n_top"]} pts)')
+        near = (np.hypot(pts[:, 0] - f['x'], pts[:, 1] - f['y']) < 0.8 * self.size) & \
+               (np.abs(pts[:, 2] - r['top_z']) < 0.004)
+        if bool(self.P('depth_xy')) and near.sum() >= 100:
+            c = np.median(pts[near, :2], axis=0)
+            sh = float(np.hypot(c[0] - f['x'], c[1] - f['y']))
+            msg += f' | centro 3D ({1000 * c[0]:.1f}, {1000 * c[1]:.1f}) mm, {1000 * sh:.1f} mm de la silueta RGB'
+            if sh <= float(self.P('depth_xy_max_shift_m')):
+                f['x_rgb'], f['y_rgb'] = f['x'], f['y']
+                f['x'], f['y'] = float(c[0]), float(c[1])
+            else:
+                msg += ' (muy lejos: uso la RGB)'
+        self.log(msg)
+
     def measure_height(self, x: float, y: float, K, Dd, floor: float):
-        T_eef = pp.lite6_fk(self.q()).copy()
-        T_eef[:3, 3] += np.array([x, y, self.table_z + float(self.P('near_view_m'))]) - (T_eef @ self.X)[:3, 3]
-        q_t, ok = pp.lite6_ik_6dof(T_eef, self.q())
-        q_t = pp.unwind(q_t, self.q())
-        if not ok or not pp.within_limits(q_t):
+        q_t, ok = self.view_q_from(np.array([x, y]), float(self.P('near_view_m')), self.q())
+        if not ok:
             raise Abort('sin IK para mirar la pieza de cerca')
         self.move_joint(q_t, floor)
         time.sleep(0.8)
@@ -383,7 +532,7 @@ class AssemblyExecutorNode(Node):
         # Alto libre solo si se va a exigir (confirm_height). Con solo RGB el alto ajustado sale mal
         # (~15 mm en cubos de 30) y, como la cámara no está sobre el cubo, ese error corre el centro
         # varios mm. Con el alto fijo en la arista se repite lo que funcionaba en real_pick_test.
-        fit_h = bool(self.P('confirm_height'))
+        fit_h = bool(self.P('confirm_height')) and not self.P('depth_topic')   # con profundidad, el alto lo da ella
         max_res = float(self.P('near_max_residual_px'))
         allf = det.detect_cubes_diff(
             bgr, None, T, K, Dd, [x, y], [0.10, 0.10], self.size, self.table_z,
@@ -406,6 +555,8 @@ class AssemblyExecutorNode(Node):
         if np.hypot(f['x'] - x, f['y'] - y) > self.size:
             return None
         f['hue'] = hue
+        if self.P('depth_topic'):
+            self.depth_refine(f, T, K)
         if self.xy_corr is not None:
             c = self.xy_corr
             e = np.array(c['b_mm']) + np.array(c['M']) @ (1000 * np.array([f['x'], f['y']]) - np.array(c['p0_mm']))
@@ -451,11 +602,8 @@ class AssemblyExecutorNode(Node):
         txy = np.array([s.target_xy for s in steps])
         c = txy.mean(axis=0)
         span = float(np.max(np.ptp(txy, axis=0))) + self.size + 0.06
-        yaw = float(np.arctan2(c[1], c[0]))
-        T_eef = det.observe_eef_pose(c, float(self.P('verify_view_m')), self.X, self.table_z, yaw)
-        q_v, ok = pp.lite6_ik_6dof(T_eef, self.q())
-        q_v = pp.unwind(q_v, self.q())
-        if not ok or not pp.within_limits(q_v):
+        q_v, ok = self.view_q_from(c, float(self.P('verify_view_m')), self.q())
+        if not ok:
             self.log('zona de ensamble: sin IK para mirarla, no se revisa')
             return
         found, _ = self.look(q_v, floor, K, Dd, None, c, [span, span],
@@ -470,11 +618,8 @@ class AssemblyExecutorNode(Node):
     def verify_piece(self, st, want, K, Dd, floor):
         """Mira la pieza recién colocada desde arriba y mide su error respecto del destino del USD."""
         h = float(self.P('verify_view_m'))
-        yaw = float(np.arctan2(st.target_xy[1], st.target_xy[0]))
-        T_eef = det.observe_eef_pose(st.target_xy, h, self.X, self.table_z, yaw)
-        q_v, ok = pp.lite6_ik_6dof(T_eef, self.q())
-        q_v = pp.unwind(q_v, self.q())
-        if not ok or not pp.within_limits(q_v):
+        q_v, ok = self.view_q_from(st.target_xy, h, self.q())
+        if not ok:
             self.log(f'  verificación {st.name}: sin IK para mirar el destino')
             return None
         self.move_joint(q_v, floor)
@@ -622,6 +767,7 @@ class AssemblyExecutorNode(Node):
                          origin_xy=[float(v) for v in self.P('assembly_origin_xy')],
                          origin_yaw_deg=float(self.P('assembly_origin_yaw_deg')),
                          release_gap_mm=1000 * float(self.P('release_gap_m')))
+        self.piece_colors = cs.parse_piece_colors(str(self.P('piece_colors')))   # puede cambiar entre armados
         try:
             self._sequence()
         except (Abort, pp.PlanError) as e:
@@ -678,6 +824,7 @@ class AssemblyExecutorNode(Node):
         press = float(self.P('press_m'))
         clear = float(self.P('clearance_m'))
         max_placed_z = self.table_z
+        self.placed = []                  # (x, y, giro, cara superior) de las piezas ya colocadas: obstáculos
         inv = None
         errors = []
 
@@ -703,6 +850,8 @@ class AssemblyExecutorNode(Node):
             max_placed_z = max([max_placed_z] + [s.target_top_z for s in done])
             for s_ in done:
                 self.twin_part(s_.name, status='colocado')
+                self.placed.append((float(s_.target_xy[0]), float(s_.target_xy[1]), float(s_.piece_yaw),
+                                    float(s_.target_top_z)))
             self.log(f'retomo desde la pieza {start}: ya colocadas {", ".join(s.name for s in done)}')
         for idx, st in enumerate(steps, 1):
             if idx < start:
@@ -716,10 +865,12 @@ class AssemblyExecutorNode(Node):
             # Pick
             self.twin_part(st.name, pick_xy=[px, py], pick_yaw=p_yaw)
             self.twin_pub(target=[px, py])
-            pick_tool_yaw = float(np.arctan2(py, px))
             p_app = np.array([px, py, p_top + clear])
             p_grasp = np.array([px, py, p_top - press])
             p_lift = np.array([px, py, max(p_top, max_placed_z) + clear + 0.02])
+            a0 = float(np.arctan2(py, px))     # la ventosa es redonda: cualquier giro sirve para tomar
+            pick_tool_yaw = self.best_tool_yaw([a0 + np.radians(o) for o in (0, -90, 90, 180, -45, 45)],
+                                               [p_app, p_grasp, p_lift], self.q())
             self.move_joint(pp.solve(p_app, pick_tool_yaw, self.q(), self.tcp), p_top + 0.02)
             self.line_td(p_app, p_grasp, pick_tool_yaw)
             self.twin['carried'] = st.name
@@ -730,6 +881,9 @@ class AssemblyExecutorNode(Node):
             # Place
             ref_place_yaw = float(np.arctan2(st.target_xy[1], st.target_xy[0]))
             place_tool_yaw = pp.place_yaw(p_yaw, pick_tool_yaw, st.piece_yaw, ref_place_yaw)
+            # equivalentes cada 90° (simetría del cubo): el de más holgura cámara-brazo
+            place_tool_yaw = self.best_tool_yaw([place_tool_yaw + k * np.pi / 2 for k in (0, -1, 1, 2)],
+                                                [st.approach_xyz, st.place_xyz, st.retreat_xyz], self.q())
             q_place_app = pp.solve(st.approach_xyz, place_tool_yaw, self.q(), self.tcp)
             self.twin_pub(target=[float(st.target_xy[0]), float(st.target_xy[1])])
             self.log(
@@ -751,6 +905,8 @@ class AssemblyExecutorNode(Node):
             time.sleep(0.3)
             self.line_td(st.place_xyz, st.retreat_xyz, place_tool_yaw)
             max_placed_z = max(max_placed_z, st.target_top_z)
+            self.placed.append((float(st.target_xy[0]), float(st.target_xy[1]), float(st.piece_yaw),
+                                float(st.target_top_z)))
             if self.P('verify_place'):
                 e = self.verify_piece(st, cs.want_color(st.name, st.color, self.piece_colors), K, Dd,
                                       max_placed_z + 0.03)

@@ -49,6 +49,7 @@ CTRL = 'lite6_traj_controller'
 JPEG_Q = int(os.environ.get('WEB_JPEG_Q', '50'))        # calidad JPEG del stream
 MAX_W = int(os.environ.get('WEB_MAX_W', '640'))         # ancho máximo del stream (px); 0 = sin límite
 STREAM_FPS = float(os.environ.get('WEB_FPS', '15'))     # tope de cuadros/s por cliente
+RAW_TOPIC = os.environ.get('WEB_RAW_TOPIC', '/camera/color/image_raw')   # ZED: /zed/zed_node/rgb/color/rect/image
 
 
 class Frame:
@@ -237,7 +238,7 @@ def index():
 async def stream(src: str = 'debug'):
     frame = bridge.frames.get(src, bridge.frames['debug'])
     if frame is bridge.frames['raw'] and bridge.raw_sub is None:
-        bridge.raw_sub = bridge.create_subscription(Image, '/camera/color/image_raw', frame.put, 1)
+        bridge.raw_sub = bridge.create_subscription(Image, RAW_TOPIC, frame.put, 1)
     period = 1.0 / STREAM_FPS if STREAM_FPS > 0 else 0.0
 
     async def gen():

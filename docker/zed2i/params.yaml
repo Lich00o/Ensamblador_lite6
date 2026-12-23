@@ -1,0 +1,17 @@
+# Cambios sobre common_stereo.yaml + zed2i.yaml del wrapper (ros_params_override_path)
+/**:
+  ros__parameters:
+    general:
+      grab_resolution: 'HD1080'    # fx ~1069 px, como la Orbbec (967); en HD720 son 534
+      pub_resolution: 'NATIVE'
+      grab_frame_rate: 15
+      self_calib: false             # intrínsecos fijos de fábrica: la calibración hand-eye depende de ellos
+    video:
+      enable_24bit_output: true     # bgr8 en vez de bgra8: 25 % menos datos
+    depth:
+      depth_mode: 'NEURAL_LIGHT'
+      min_depth: 0.2                # la hoja de datos da 0.3 m; bajo eso se mide, pero sin garantía
+      max_depth: 5.0
+      point_cloud_freq: 5.0
+    pos_tracking:
+      pos_tracking_enabled: false   # la pose sale del robot (link_eef -> zed_camera_link)

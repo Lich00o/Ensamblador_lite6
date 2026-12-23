@@ -1,0 +1,1053 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ensamblador Lite 6 — Portafolio de Robótica y Visión 6-DOF</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --panel: #111827;
+      --panel-2: #1e293b;
+      --border: #263449;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-2: #6366f1;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: radial-gradient(circle at top right, #172554 0%, var(--bg) 42%);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 64px; }
+
+    /* Hero */
+    .hero {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 20px;
+      padding: 28px;
+      background: linear-gradient(135deg, rgba(30,41,59,0.85), rgba(15,23,42,0.92));
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      margin-bottom: 24px;
+    }
+    .hero h1 { margin: 0 0 8px; font-size: clamp(1.6rem, 3vw, 2.25rem); letter-spacing: -0.02em; }
+    .hero p { margin: 0; color: var(--muted); max-width: 720px; }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    .badge {
+      font-size: 0.78rem;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(56,189,248,0.12);
+      border: 1px solid rgba(56,189,248,0.3);
+      color: #bae6fd;
+    }
+    .cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 18px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      color: #0b1120;
+      font-weight: 700;
+      font-size: 0.92rem;
+      white-space: nowrap;
+    }
+    .cta:hover { text-decoration: none; filter: brightness(1.08); }
+
+    /* Tabs */
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+    .tab-btn {
+      background: var(--panel);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 10px 16px;
+      border-radius: 10px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 0.92rem;
+      transition: all 0.15s ease;
+    }
+    .tab-btn:hover { color: var(--text); border-color: #3b5272; }
+    .tab-btn.active {
+      background: rgba(56,189,248,0.16);
+      border-color: var(--accent);
+      color: #f8fafc;
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    /* Cards & Layout */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1.55fr 1fr;
+      gap: 18px;
+    }
+    @media (max-width: 880px) {
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+    }
+    .card h2 { margin: 0 0 8px; font-size: 1.15rem; }
+    .card h3 { margin: 0 0 8px; font-size: 1.0rem; color: #f8fafc; }
+    .sub { color: var(--muted); font-size: 0.9rem; margin: 0 0 14px; }
+
+    .viewport {
+      width: 100%;
+      height: 450px;
+      border-radius: 10px;
+      overflow: hidden;
+      background: #090e1a;
+      border: 1px solid var(--border);
+      position: relative;
+    }
+    .viewport-hint {
+      position: absolute;
+      bottom: 10px;
+      left: 12px;
+      font-size: 0.76rem;
+      color: #94a3b8;
+      background: rgba(15,23,42,0.75);
+      padding: 4px 9px;
+      border-radius: 6px;
+      pointer-events: none;
+    }
+
+    /* Controls */
+    .ctrl-group { margin-bottom: 14px; }
+    .ctrl-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.86rem;
+      margin-bottom: 4px;
+    }
+    input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .btn {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 8px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 0.85rem;
+      font-weight: 600;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn.active { background: rgba(56,189,248,0.18); border-color: var(--accent); color: #e0f2fe; }
+
+    /* Joint grid */
+    .joints {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-top: 14px;
+    }
+    .joint-box {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      text-align: center;
+    }
+    .joint-box .k { font-size: 0.74rem; color: var(--muted); }
+    .joint-box .v { font-size: 1.02rem; font-weight: 700; font-variant-numeric: tabular-nums; color: #38bdf8; }
+    .status-pill {
+      display: inline-block;
+      margin-top: 10px;
+      font-size: 0.8rem;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: rgba(34,197,94,0.14);
+      border: 1px solid rgba(34,197,94,0.35);
+      color: #86efac;
+    }
+
+    /* Table & Gallery */
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; margin-top: 8px; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+    th { color: #cbd5e1; font-weight: 600; background: rgba(30,41,59,0.55); }
+    .gallery {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 16px;
+      margin-top: 16px;
+    }
+    .shot {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .shot img { width: 100%; height: 220px; object-fit: cover; display: block; background: #020617; }
+    .shot p { margin: 0; padding: 10px 12px; font-size: 0.84rem; color: var(--muted); }
+    .flow {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.83rem;
+      overflow-x: auto;
+      color: #bae6fd;
+    }
+
+    /* Roadmap & Final Goal */
+    .goal-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 14px;
+      margin-top: 12px;
+    }
+    .goal-step {
+      background: linear-gradient(160deg, rgba(30,41,59,0.75), rgba(15,23,42,0.95));
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--accent);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .goal-num {
+      display: inline-block;
+      font-size: 0.74rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+    .goal-step h3 { margin: 0 0 6px; font-size: 1rem; }
+    .goal-step p { margin: 0; font-size: 0.88rem; color: var(--muted); }
+
+    .timeline {
+      position: relative;
+      margin-top: 16px;
+      padding-left: 26px;
+      border-left: 2px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .stage {
+      position: relative;
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .stage::before {
+      content: "";
+      position: absolute;
+      left: -34px;
+      top: 18px;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--muted);
+      border: 2px solid var(--bg);
+    }
+    .stage.done::before { background: var(--ok); box-shadow: 0 0 0 4px rgba(34,197,94,0.18); }
+    .stage.wip::before { background: var(--warn); box-shadow: 0 0 0 4px rgba(245,158,11,0.18); }
+    .stage.next::before { background: var(--accent); box-shadow: 0 0 0 4px rgba(56,189,248,0.18); }
+    .stage.goal::before { background: #a855f7; box-shadow: 0 0 0 4px rgba(168,85,247,0.22); }
+    .stage-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .stage-title { font-weight: 700; font-size: 0.98rem; color: #f8fafc; }
+    .pill {
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+    }
+    .pill.done { background: rgba(34,197,94,0.14); border-color: rgba(34,197,94,0.4); color: #86efac; }
+    .pill.wip { background: rgba(245,158,11,0.14); border-color: rgba(245,158,11,0.4); color: #fde68a; }
+    .pill.next { background: rgba(56,189,248,0.14); border-color: rgba(56,189,248,0.4); color: #bae6fd; }
+    .pill.goal { background: rgba(168,85,247,0.16); border-color: rgba(168,85,247,0.45); color: #e9d5ff; }
+    .stage p { margin: 0; font-size: 0.88rem; color: var(--muted); }
+    .stage .crit { margin-top: 6px; font-size: 0.82rem; color: #cbd5e1; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="wrap">
+    <header class="hero">
+      <div>
+        <h1>🦾 Ensamblador Lite 6 — Ensamblaje Robótico Guiado por CAD</h1>
+        <p>
+          Sistema robótico en <strong>ROS 2 Jazzy</strong> con un brazo <strong>UFactory Lite 6</strong> y cámara RGB-D en la muñeca:
+          calibración hand-eye (<strong>1.93 mm</strong>, exactitud cámara→ventosa <strong>≤ 0.35 mm</strong>), seguimiento de personas 6-DOF,
+          pick &amp; place + entrega a persona (<strong>handover 6/6</strong>), <strong>ensamble desde STEP/OpenUSD validado 3/3 en el robot real</strong>
+          y migración en curso a cámara estéreo <strong>ZED 2i</strong>.
+        </p>
+        <div class="badges">
+          <span class="badge">ROS 2 Jazzy</span>
+          <span class="badge">Hand-Eye 1.93 mm</span>
+          <span class="badge">STEP → OpenUSD (3/3 real)</span>
+          <span class="badge">Handover 6/6</span>
+          <span class="badge">Autocolisión Cámara-Brazo</span>
+          <span class="badge">Migración ZED 2i</span>
+        </div>
+      </div>
+      <a class="cta" href="https://github.com/Lich00o/Ensamblador_lite6" target="_blank" rel="noopener">
+        Ver código en GitHub ↗
+      </a>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="sim">1. Simulador 6-DOF Lite 6</button>
+      <button class="tab-btn" data-tab="cad">2. Visor 3D CAD (.STL)</button>
+      <button class="tab-btn" data-tab="roadmap">3. Etapas y Objetivo Final</button>
+      <button class="tab-btn" data-tab="arch">4. Arquitectura y Resultados</button>
+    </nav>
+
+    <!-- TAB 1: 6-DOF SIMULATOR -->
+    <section id="tab-sim" class="tab-panel active">
+      <div class="grid-2">
+        <div class="card">
+          <h2>Cinemática Inversa 6-DOF en vivo (Levenberg-Marquardt)</h2>
+          <p class="sub">
+            Corre en tu navegador con las transformaciones URDF exactas del UFactory Lite 6 y la ley de control
+            <code>compute_tracking_pose_6dof</code> usada en el robot real.
+          </p>
+          <div id="arm-viewport" class="viewport">
+            <div class="viewport-hint">Arrastra para rotar · Rueda para zoom</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Objetivo 3D (cabeza en <code>link_base</code>)</h3>
+          <p class="sub">Mueve la posición de la persona para ver cómo el brazo reorienta la cámara manteniendo el horizonte nivelado.</p>
+
+          <div class="ctrl-group">
+            <div class="ctrl-label"><span>Distancia X (adelante)</span><strong id="val-x">1.25 m</strong></div>
+            <input id="sl-x" type="range" min="0.55" max="2.10" step="0.01" value="1.25" />
+          </div>
+          <div class="ctrl-group">
+            <div class="ctrl-label"><span>Lateral Y (izquierda / derecha)</span><strong id="val-y">0.00 m</strong></div>
+            <input id="sl-y" type="range" min="-1.10" max="1.10" step="0.01" value="0.00" />
+          </div>
+          <div class="ctrl-group">
+            <div class="ctrl-label"><span>Altura Z</span><strong id="val-z">0.55 m</strong></div>
+            <input id="sl-z" type="range" min="0.15" max="1.10" step="0.01" value="0.55" />
+          </div>
+
+          <div class="btn-row">
+            <button id="btn-orbit-demo" class="btn active">Animar persona</button>
+            <button id="btn-reset-target" class="btn">Centrar objetivo</button>
+          </div>
+
+          <div class="joints" id="joint-readout">
+            <div class="joint-box"><div class="k">J1</div><div class="v" id="j1">0.0°</div></div>
+            <div class="joint-box"><div class="k">J2</div><div class="v" id="j2">0.0°</div></div>
+            <div class="joint-box"><div class="k">J3</div><div class="v" id="j3">0.0°</div></div>
+            <div class="joint-box"><div class="k">J4</div><div class="v" id="j4">0.0°</div></div>
+            <div class="joint-box"><div class="k">J5</div><div class="v" id="j5">0.0°</div></div>
+            <div class="joint-box"><div class="k">J6</div><div class="v" id="j6">0.0°</div></div>
+          </div>
+
+          <div id="ik-status" class="status-pill">IK 6-DOF: Convergió</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: CAD STL VIEWER -->
+    <section id="tab-cad" class="tab-panel">
+      <div class="grid-2">
+        <div class="card">
+          <h2>Visor 3D de Adaptadores CAD</h2>
+          <p class="sub">Piezas paramétricas diseñadas en FreeCAD e impresas en 3D para montar cámara y ventosa en la brida del Lite 6.</p>
+          <div id="cad-viewport" class="viewport">
+            <div class="viewport-hint">Arrastra para rotar · Rueda para zoom</div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Seleccionar pieza (.STL)</h3>
+          <div class="btn-row" style="flex-direction: column;">
+            <button class="btn active cad-choice" data-stl="assets/cad/soporte_cuna.stl"
+              data-desc="Cuna principal paramétrica (v3 montada en el robot real). Acopla la cámara Orbbec Astra Pro Plus y el Vacuum Gripper Lite sobre la brida del Lite 6.">
+              Adaptador Orbbec + Ventosa (Cuna)
+            </button>
+            <button class="btn cad-choice" data-stl="assets/cad/soporte_tapa.stl"
+              data-desc="Tapa superior de retención para la cámara Orbbec Astra Pro Plus con tolerancias de impresión 3D.">
+              Adaptador Orbbec (Tapa)
+            </button>
+            <button class="btn cad-choice" data-stl="assets/cad/soporte_zed2i.stl"
+              data-desc="Soporte paramétrico diseñado para acoplar una cámara estéreo Stereolabs ZED 2i en la muñeca del Lite 6.">
+              Adaptador Stereolabs ZED 2i
+            </button>
+          </div>
+          <div class="btn-row" style="margin-top: 16px;">
+            <button id="btn-wireframe" class="btn">Wireframe</button>
+            <button id="btn-cad-reset" class="btn">Resetear vista</button>
+          </div>
+          <p id="cad-desc" class="sub" style="margin-top: 16px;">
+            Cuna principal paramétrica (v3 montada en el robot real). Acopla la cámara Orbbec Astra Pro Plus y el Vacuum Gripper Lite sobre la brida del Lite 6.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: ROADMAP & FINAL GOAL -->
+    <section id="tab-roadmap" class="tab-panel">
+      <div class="card" style="margin-bottom: 18px;">
+        <h2>🎯 A lo que se quiere llegar finalmente</h2>
+        <p class="sub">
+          El objetivo final es un <strong>asistente robótico de ensamblaje guiado por CAD</strong> capaz de colaborar con una persona
+          en la mesa de trabajo sin programación manual de trayectorias para cada producto:
+        </p>
+        <div class="goal-grid">
+          <div class="goal-step">
+            <span class="goal-num">Paso 1 · Interacción</span>
+            <h3>Mostrar la pieza</h3>
+            <p>El brazo se orienta hacia la persona con seguimiento 6-DOF; la persona le muestra la pieza a la cámara y la deposita en la zona de entrega (seguro y robusto).</p>
+          </div>
+          <div class="goal-step">
+            <span class="goal-num">Paso 2 · Percepción</span>
+            <h3>Reconocer y ubicar</h3>
+            <p>El sistema identifica qué pieza es (por enseñanza visual o directamente desde el modelo CAD) y mide su pose exacta en la mesa de trabajo.</p>
+          </div>
+          <div class="goal-step">
+            <span class="goal-num">Paso 3 · Ensamblaje</span>
+            <h3>Montar desde .STEP</h3>
+            <p>A partir de un ensamble <code>.STEP</code>, planifica el orden de montaje, la cara de agarre con ventosa y monta las piezas con error <strong>≤ 3 mm</strong> y verificación visual.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>🧭 Etapas del proyecto (Hoja de ruta)</h2>
+        <p class="sub">Cada etapa produce un subsistema funcional validado primero en simulación (Gazebo) y luego en el UFactory Lite 6 real.</p>
+
+        <div class="timeline">
+          <div class="stage done">
+            <div class="stage-head">
+              <span class="stage-title">Etapa 0 — Base de visión, calibración Hand-Eye y soporte</span>
+              <span class="pill done">✅ Completada en robot real</span>
+            </div>
+            <p>Calibración automática cámara-robot (<strong>1.93 mm</strong> RMS; <strong>≤ 0.35 mm</strong> cámara→ventosa con corrección afín), seguimiento fluido de personas 6-DOF (YOLO26n-pose, ByteTrack, OSNet-AIN Re-ID, Kalman 3D, Ruckig) y adaptador paramétrico v3 impreso y montado.</p>
+          </div>
+
+          <div class="stage done">
+            <div class="stage-head">
+              <span class="stage-title">Etapa 1 — Pick &amp; Place con ventosa y Handover</span>
+              <span class="pill done">✅ Validada en sim y robot real</span>
+            </div>
+            <p>Máquina de estados de agarre con Vacuum Gripper Lite. <strong>30/30</strong> transferencias en Gazebo (0.01 mm), pick real con reposicionamiento de <strong>0.3 mm</strong>, apilado y <strong>6/6 entregas a persona</strong> detectando contacto por par J1–J3 (&gt; 1.5 N·m).</p>
+          </div>
+
+          <div class="stage done">
+            <div class="stage-head">
+              <span class="stage-title">Etapa 2 — Mesa de trabajo y barrido aéreo calibrado</span>
+              <span class="pill done">✅ Validada en robot real</span>
+            </div>
+            <p>Marco <code>workbench</code> en placa metálica (<code>z = 0</code>), tablero ChArUco de referencia, barrido aéreo automático del área de trabajo (hasta 6 vistas a 0.435 m) y chequeo de autocolisión cámara-brazo + rango seguro de cables.</p>
+          </div>
+
+          <div class="stage wip">
+            <div class="stage-head">
+              <span class="stage-title">Etapa 3 — Pose y profundidad de piezas sobre la mesa (Migración ZED 2i)</span>
+              <span class="pill wip">🟡 En curso</span>
+            </div>
+            <p>Segmentación por color y ajuste de silueta funcionando en RGB. En transición a <strong>Stereolabs ZED 2i</strong> (profundidad mínima <strong>0.30 m</strong> vs. 0.60 m de la Orbbec, menor peso 230 g y FOV 100°) para integrar medición real de altura y pose.</p>
+            <div class="crit"><strong>Criterio de aceptación:</strong> pose de la pieza con error ≤ 3 mm y ≤ 3°.</div>
+          </div>
+
+          <div class="stage next">
+            <div class="stage-head">
+              <span class="stage-title">Etapa 4 — "Muéstrale y enséñale"</span>
+              <span class="pill next">⏳ Próxima etapa</span>
+            </div>
+            <p>Recorte de la pieza junto a las muñecas detectadas por YOLO pose + embedding visual (DINOv2 en ONNX). Modo enseñanza (asignar destino desde la webapp) y modo trabajo automático al dejar la pieza en la zona de entrega.</p>
+            <div class="crit"><strong>Criterio de aceptación:</strong> ≥ 95 % de reconocimiento correcto con 4+ piezas distintas.</div>
+          </div>
+
+          <div class="stage wip">
+            <div class="stage-head">
+              <span class="stage-title">Etapa 5 — STEP / OpenUSD → Plan de montaje autónomo</span>
+              <span class="pill wip">✅ 1.ª versión 3/3 en robot real · 🟡 Midiendo precisión</span>
+            </div>
+            <p>Conversión <code>.STEP</code>/<code>.FCStd</code> → OpenUSD (<code>UsdPhysics</code>), orden por contactos y gravedad, factibilidad con ventosa e IK continua. <strong>Pirámide de 3 cubos PLA armada completa (3/3) en el robot real.</strong> Pendiente medir error cuantitativo por pieza y generalizar geometrías.</p>
+            <div class="crit"><strong>Criterio de aceptación:</strong> ensamblar 3–4 bloques en robot real con error ≤ 3 mm por pieza.</div>
+          </div>
+
+          <div class="stage goal">
+            <div class="stage-head">
+              <span class="stage-title">Etapa 6 — Reconocimiento directo desde CAD y verificación cerrada</span>
+              <span class="pill goal">🎯 Meta final</span>
+            </div>
+            <p>Identificar la pieza mostrada comparándola directamente con renders del <code>.STEP</code> sin enseñanza previa, verificación visual post-colocación con corrección o aviso y soporte para ensambles con piezas reales (no solo cubos).</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: ARCHITECTURE & RESULTS -->
+    <section id="tab-arch" class="tab-panel">
+      <div class="card" style="margin-bottom: 18px;">
+        <h2>Flujo del sistema (validado en robot real)</h2>
+        <div class="flow">1. Percepción / Interacción ─► Seguimiento 6-DOF (YOLO26n-pose + ByteTrack + OSNet-AIN + Kalman 3D + Ruckig)
+                               Entrega a persona (handover): contacto por par J1–J3 &gt; 1.5 N·m (6/6 sin error)
+
+2. CAD (.FCStd / .STEP)     ─► cad_to_usd.py ─► OpenUSD (UsdPhysics) + grafo de contactos + orden de montaje
+                               assembly_plan.py ─► verificación de factibilidad con ventosa + IK continua
+
+3. Ejecución en mesa real   ─► Barrido aéreo automático (hasta 6 vistas a 0.435 m) + inventario por color
+                               self_collision.py (autocolisión cámara-brazo + cables seguros en J1/J4/J6)
+                               Confirmación cercana ─► Pick &amp; Place con ventosa ─► Pirámide 3/3 armada</div>
+      </div>
+
+      <div class="card" style="margin-bottom: 18px;">
+        <h2>Estado actual de módulos (Dic. 2026)</h2>
+        <table>
+          <thead>
+            <tr><th>Módulo</th><th>Descripción técnica</th><th>Estado / Métricas</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Calibración Hand-Eye</strong></td>
+              <td><code>auto_calibrator</code> + <code>charuco_detector</code> sobre ChArUco 5×7 + corrección afín <code>xy_correction.yaml</code></td>
+              <td>✅ Robot real (<strong>1.93 mm</strong> RMS; <strong>≤ 0.35 mm</strong> cámara→ventosa)</td>
+            </tr>
+            <tr>
+              <td><strong>Seguimiento de personas 6-DOF</strong></td>
+              <td>YOLO26n-pose (CUDA), ByteTrack + CMC, Re-ID OSNet-AIN, Kalman 3D, Ruckig, <code>camera_roll_180</code> y webapp FastAPI</td>
+              <td>✅ Robot real, fluido (vibración TCP <strong>1.56 mm</strong>)</td>
+            </tr>
+            <tr>
+              <td><strong>Pick &amp; Place y Handover</strong></td>
+              <td><code>pick_place</code>, <code>real_pick_test</code>, <code>stack_pick_test</code> y <code>handover_node</code> con Vacuum Gripper Lite</td>
+              <td>✅ Sim <strong>30/30</strong> (0.01 mm) · Real: pick <strong>0.3 mm</strong>, <strong>6/6 entregas</strong> a persona</td>
+            </tr>
+            <tr>
+              <td><strong>Ensamble STEP → OpenUSD</strong></td>
+              <td><code>cad_to_usd</code>, <code>assembly_plan</code>, <code>cube_survey</code>, <code>self_collision</code>, <code>assembly_executor</code> y visor web <code>assembly_sim_web</code></td>
+              <td>✅ Robot real: <strong>pirámide 3/3 armada</strong> (cubos PLA 30 mm, holgura 1.5 mm)</td>
+            </tr>
+            <tr>
+              <td><strong>Adaptadores CAD + Migración ZED 2i</strong></td>
+              <td>Orbbec v3 montado (0.658 kg). Soporte ZED 2i montado en el robot; reduce peso (310→230 g), amplía FOV (66°→100°) y baja profundidad mín. (0.6→0.3 m)</td>
+              <td>🟡 Driver en Docker y primer agarre real (cubo devuelto a <strong>1.2 mm</strong>); hand-eye probado en simulación (355 corridas), falta calibrar en el robot real</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card" style="margin-bottom: 18px;">
+        <h2>Hardware y comparación de cámara</h2>
+        <table>
+          <thead>
+            <tr><th>Parámetro</th><th>Orbbec Astra Pro Plus (actual)</th><th>Stereolabs ZED 2i 2.1 mm (en migración)</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Campo horizontal (1280×720)</td><td>66°</td><td>~100° (<code>fx</code> = 534 px)</td></tr>
+            <tr><td>Profundidad mínima</td><td>0.60 m (requiere vistas oblicuas)</td><td><strong>0.30 m</strong> (cubre el barrido a 0.435 m)</td></tr>
+            <tr><td>Peso de cámara</td><td>310 g (herramienta total 658 g)</td><td><strong>230 g</strong> (aligera la carga en muñeca)</td></tr>
+            <tr><td>Driver</td><td><code>orbbec_uvc</code> (V4L2, puente MJPEG RPi)</td><td><code>zed-ros2-wrapper</code> + ZED SDK (GPU RTX 3050)</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Capturas técnicas</h2>
+        <div class="gallery">
+          <figure class="shot">
+            <img src="assets/images/piramide_3_cubos_explosionado.png" alt="Plan de ensamblaje USD/STEP" />
+            <p><strong>Plan de ensamblaje (.USDA / .STEP):</strong> vista explosionada, árbol de uniones y chequeo de factibilidad con ventosa.</p>
+          </figure>
+          <figure class="shot">
+            <img src="assets/images/sim_dbg.png" alt="Detección ChArUco" />
+            <p><strong>Calibración Hand-Eye:</strong> detección de esquinas ChArUco con RMSE de 0.03 px en simulación (1.9 mm en robot real).</p>
+          </figure>
+          <figure class="shot">
+            <img src="assets/images/sim_person_track.png" alt="Seguimiento visual en Gazebo" />
+            <p><strong>Seguimiento 6-DOF:</strong> validación en Gazebo del lazo de visual servoing y reconstrucción 3D en <code>link_base</code>.</p>
+          </figure>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+
+    // -------------------------------------------------------------------------
+    // Tabs
+    // -------------------------------------------------------------------------
+    const tabBtns = document.querySelectorAll('.tab-btn');
+    const tabPanels = document.querySelectorAll('.tab-panel');
+    let cadInitialized = false;
+
+    tabBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        tabBtns.forEach(b => b.classList.remove('active'));
+        tabPanels.forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+        if (btn.dataset.tab === 'cad' && !cadInitialized) {
+          initCadViewer();
+          cadInitialized = true;
+        }
+        window.dispatchEvent(new Event('resize'));
+      });
+    });
+
+    // -------------------------------------------------------------------------
+    // Exact UFactory Lite 6 Kinematics (from src/lite6_handeye/person_tracker.py)
+    // -------------------------------------------------------------------------
+    const LITE6_JOINTS = [
+      { xyz: [0.0, 0.0, 0.2435], rpy: [0.0, 0.0, 0.0] },
+      { xyz: [0.0, 0.0, 0.0], rpy: [Math.PI / 2, -Math.PI / 2, Math.PI] },
+      { xyz: [0.2002, 0.0, 0.0], rpy: [-Math.PI, 0.0, Math.PI / 2] },
+      { xyz: [0.087, -0.22761, 0.0], rpy: [Math.PI / 2, 0.0, 0.0] },
+      { xyz: [0.0, 0.0, 0.0], rpy: [Math.PI / 2, 0.0, 0.0] },
+      { xyz: [0.0, 0.0625, 0.0], rpy: [-Math.PI / 2, 0.0, 0.0] },
+    ];
+    const Q_LOW = [-2 * Math.PI, -2.61799, -0.061087, -2 * Math.PI, -2.1642, -2 * Math.PI];
+    const Q_HIGH = [2 * Math.PI, 2.61799, 5.23599, 2 * Math.PI, 2.1642, 2 * Math.PI];
+    const WATCH_Q = [0, 0, Math.PI / 4, 0, -Math.PI / 4, -Math.PI / 2];
+
+    const X_EEF_OPT = new THREE.Matrix4().makeTranslation(0.0, -0.055, 0.045);
+    const X_EEF_OPT_INV = X_EEF_OPT.clone().invert();
+
+    const JOINT_FIXED_MATS = LITE6_JOINTS.map(j => {
+      const m = new THREE.Matrix4();
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(j.rpy[0], j.rpy[1], j.rpy[2], 'XYZ'));
+      m.compose(new THREE.Vector3(...j.xyz), q, new THREE.Vector3(1, 1, 1));
+      return m;
+    });
+
+    function lite6FkChain(q) {
+      let T = new THREE.Matrix4().identity();
+      const pts = [new THREE.Vector3(0, 0, 0)];
+      const rz = new THREE.Matrix4();
+      for (let i = 0; i < 6; i++) {
+        rz.makeRotationZ(q[i]);
+        T = T.clone().multiply(JOINT_FIXED_MATS[i]).multiply(rz);
+        pts.push(new THREE.Vector3().setFromMatrixPosition(T));
+      }
+      return { T, pts };
+    }
+
+    function rotErrorWorld(Tcur, Ttgt) {
+      const Rcur = new THREE.Matrix3().setFromMatrix4(Tcur);
+      const Rtgt = new THREE.Matrix3().setFromMatrix4(Ttgt);
+      const Rrel = Rcur.clone().transpose().multiply(Rtgt);
+      const m4 = new THREE.Matrix4().setFromMatrix3(Rrel);
+      const quat = new THREE.Quaternion().setFromRotationMatrix(m4);
+      if (quat.w < 0) quat.set(-quat.x, -quat.y, -quat.z, -quat.w);
+      const sinHalf = Math.hypot(quat.x, quat.y, quat.z);
+      const angle = 2 * Math.atan2(sinHalf, quat.w);
+      const rvLocal = sinHalf > 1e-8
+        ? new THREE.Vector3(quat.x / sinHalf * angle, quat.y / sinHalf * angle, quat.z / sinHalf * angle)
+        : new THREE.Vector3(0, 0, 0);
+      return rvLocal.applyMatrix3(Rcur);
+    }
+
+    function solveLinear6(A, b) {
+      const n = 6;
+      const M = A.map((row, i) => [...row, b[i]]);
+      for (let col = 0; col < n; col++) {
+        let piv = col;
+        for (let r = col + 1; r < n; r++) {
+          if (Math.abs(M[r][col]) > Math.abs(M[piv][col])) piv = r;
+        }
+        [M[col], M[piv]] = [M[piv], M[col]];
+        const diag = M[col][col] || 1e-12;
+        for (let c = col; c <= n; c++) M[col][c] /= diag;
+        for (let r = 0; r < n; r++) {
+          if (r === col) continue;
+          const f = M[r][col];
+          for (let c = col; c <= n; c++) M[r][c] -= f * M[col][c];
+        }
+      }
+      return M.map(r => r[n]);
+    }
+
+    function lite6Ik6Dof(Ttarget, qSeed) {
+      const q = qSeed.map((v, i) => Math.max(Q_LOW[i], Math.min(Q_HIGH[i], v)));
+      const eps = 1e-5;
+      const lam2 = 0.015 * 0.015;
+      const pTgt = new THREE.Vector3().setFromMatrixPosition(Ttarget);
+
+      for (let iter = 0; iter < 40; iter++) {
+        const { T } = lite6FkChain(q);
+        const pCur = new THREE.Vector3().setFromMatrixPosition(T);
+        const ep = pTgt.clone().sub(pCur);
+        const er = rotErrorWorld(T, Ttarget);
+        if (ep.length() < 3e-4 && er.length() < 8e-4) return { q, ok: true };
+
+        const err = [ep.x, ep.y, ep.z, er.x, er.y, er.z];
+        const J = Array.from({ length: 6 }, () => new Array(6).fill(0));
+
+        for (let i = 0; i < 6; i++) {
+          const qi = q.slice();
+          qi[i] += eps;
+          const { T: Ti } = lite6FkChain(qi);
+          const pi = new THREE.Vector3().setFromMatrixPosition(Ti);
+          const dp = pi.sub(pCur).divideScalar(eps);
+          const dr = rotErrorWorld(T, Ti).divideScalar(eps);
+          J[0][i] = dp.x; J[1][i] = dp.y; J[2][i] = dp.z;
+          J[3][i] = dr.x; J[4][i] = dr.y; J[5][i] = dr.z;
+        }
+
+        // A = J*J^T + lam2*I
+        const A = Array.from({ length: 6 }, (_, r) =>
+          Array.from({ length: 6 }, (_, c) => {
+            let s = r === c ? lam2 : 0;
+            for (let k = 0; k < 6; k++) s += J[r][k] * J[c][k];
+            return s;
+          })
+        );
+        const y = solveLinear6(A, err);
+        const dq = new Array(6).fill(0);
+        let maxStep = 0;
+        for (let i = 0; i < 6; i++) {
+          for (let r = 0; r < 6; r++) dq[i] += J[r][i] * y[r];
+          maxStep = Math.max(maxStep, Math.abs(dq[i]));
+        }
+        const scale = maxStep > 0.35 ? 0.35 / maxStep : 1.0;
+        for (let i = 0; i < 6; i++) {
+          q[i] = Math.max(Q_LOW[i], Math.min(Q_HIGH[i], q[i] + dq[i] * scale));
+        }
+      }
+      const { T } = lite6FkChain(q);
+      const ok = new THREE.Vector3().setFromMatrixPosition(T).distanceTo(pTgt) < 3e-3
+        && rotErrorWorld(T, Ttarget).length() < 8e-3;
+      return { q, ok };
+    }
+
+    function computeTrackingPose(targetVec) {
+      const dxy = Math.hypot(targetVec.x, targetVec.y);
+      const maxAz = THREE.MathUtils.degToRad(75);
+      const az = THREE.MathUtils.clamp(Math.atan2(targetVec.y, targetVec.x), -maxAz, maxAz);
+      const rxy = THREE.MathUtils.clamp(0.30 + 0.05 * (dxy - 1.25), 0.24, 0.34);
+      const zCam = THREE.MathUtils.clamp(0.38 + 0.28 * (targetVec.z - 0.38), 0.28, 0.46);
+      const camPos = new THREE.Vector3(rxy * Math.cos(az), rxy * Math.sin(az), zCam);
+
+      const zAxis = targetVec.clone().sub(camPos).normalize();
+      const upHint = new THREE.Vector3(0, 0, -1);
+      let xAxis = new THREE.Vector3().crossVectors(upHint, zAxis);
+      if (xAxis.length() < 1e-6) xAxis = new THREE.Vector3().crossVectors(new THREE.Vector3(1, 0, 0), zAxis);
+      xAxis.normalize();
+      const yAxis = new THREE.Vector3().crossVectors(zAxis, xAxis);
+
+      const Tcam = new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis).setPosition(camPos);
+      const Teef = Tcam.clone().multiply(X_EEF_OPT_INV);
+      return { Teef, Tcam };
+    }
+
+    // -------------------------------------------------------------------------
+    // Three.js Arm Viewport (ROS Z-up mapped to Three Y-up via root rotation)
+    // -------------------------------------------------------------------------
+    const armEl = document.getElementById('arm-viewport');
+    const armScene = new THREE.Scene();
+    armScene.background = new THREE.Color(0x090e1a);
+
+    const armCamera = new THREE.PerspectiveCamera(45, armEl.clientWidth / armEl.clientHeight, 0.02, 20);
+    armCamera.position.set(1.35, 1.05, 1.55);
+
+    const armRenderer = new THREE.WebGLRenderer({ antialias: true });
+    armRenderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    armRenderer.setSize(armEl.clientWidth, armEl.clientHeight);
+    armEl.appendChild(armRenderer.domElement);
+
+    const armControls = new OrbitControls(armCamera, armRenderer.domElement);
+    armControls.target.set(0.35, 0.35, 0);
+    armControls.enableDamping = true;
+
+    armScene.add(new THREE.AmbientLight(0xffffff, 0.65));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.1);
+    dirLight.position.set(3, 5, 4);
+    armScene.add(dirLight);
+
+    const grid = new THREE.GridHelper(3.0, 15, 0x334155, 0x1e293b);
+    armScene.add(grid);
+
+    // ROS Z-up group: rotate -90 deg around X so ROS Z -> Three Y
+    const rosRoot = new THREE.Group();
+    rosRoot.rotation.x = -Math.PI / 2;
+    armScene.add(rosRoot);
+
+    // Base pedestal
+    const baseMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.065, 0.075, 0.06, 24),
+      new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.4, roughness: 0.5 })
+    );
+    baseMesh.rotation.x = Math.PI / 2;
+    baseMesh.position.z = 0.03;
+    rosRoot.add(baseMesh);
+
+    // Arm joints & links
+    const jointMeshes = [];
+    const linkMeshes = [];
+    const jointMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, metalness: 0.35, roughness: 0.3 });
+    const linkMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, metalness: 0.45, roughness: 0.35 });
+
+    for (let i = 0; i < 7; i++) {
+      const jm = new THREE.Mesh(new THREE.SphereGeometry(i === 0 ? 0.042 : 0.028, 20, 20), jointMat);
+      rosRoot.add(jm);
+      jointMeshes.push(jm);
+    }
+    for (let i = 0; i < 6; i++) {
+      const lm = new THREE.Mesh(new THREE.CylinderGeometry(0.020, 0.022, 1.0, 16), linkMat);
+      rosRoot.add(lm);
+      linkMeshes.push(lm);
+    }
+
+    // Wrist camera box
+    const camBox = new THREE.Mesh(
+      new THREE.BoxGeometry(0.085, 0.035, 0.035),
+      new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.3, roughness: 0.4 })
+    );
+    rosRoot.add(camBox);
+
+    // Optical ray line
+    const rayGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(1, 0, 0)]);
+    const rayLine = new THREE.Line(rayGeo, new THREE.LineDashedMaterial({ color: 0xfacc15, dashSize: 0.04, gapSize: 0.02 }));
+    rosRoot.add(rayLine);
+
+    // Target sphere (person head)
+    const targetMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.065, 24, 24),
+      new THREE.MeshStandardMaterial({ color: 0xf43f5e, emissive: 0x881337, roughness: 0.3 })
+    );
+    rosRoot.add(targetMesh);
+
+    let lastQ = WATCH_Q.slice();
+    const slX = document.getElementById('sl-x');
+    const slY = document.getElementById('sl-y');
+    const slZ = document.getElementById('sl-z');
+    const valX = document.getElementById('val-x');
+    const valY = document.getElementById('val-y');
+    const valZ = document.getElementById('val-z');
+    const ikStatus = document.getElementById('ik-status');
+    let animDemo = true;
+
+    function updateArm() {
+      const tx = parseFloat(slX.value);
+      const ty = parseFloat(slY.value);
+      const tz = parseFloat(slZ.value);
+      valX.textContent = tx.toFixed(2) + ' m';
+      valY.textContent = (ty >= 0 ? '+' : '') + ty.toFixed(2) + ' m';
+      valZ.textContent = tz.toFixed(2) + ' m';
+
+      const target = new THREE.Vector3(tx, ty, tz);
+      targetMesh.position.copy(target);
+
+      const { Teef } = computeTrackingPose(target);
+      const { q, ok } = lite6Ik6Dof(Teef, lastQ);
+      lastQ = q;
+
+      const { T, pts } = lite6FkChain(q);
+      for (let i = 0; i < 7; i++) jointMeshes[i].position.copy(pts[i]);
+
+      const up = new THREE.Vector3(0, 1, 0);
+      for (let i = 0; i < 6; i++) {
+        const a = pts[i], b = pts[i + 1];
+        const diff = b.clone().sub(a);
+        const len = diff.length();
+        linkMeshes[i].visible = len > 1e-4;
+        if (len > 1e-4) {
+          linkMeshes[i].scale.set(1, len, 1);
+          linkMeshes[i].position.copy(a).add(b).multiplyScalar(0.5);
+          linkMeshes[i].quaternion.setFromUnitVectors(up, diff.normalize());
+        }
+      }
+
+      const Tcam = T.clone().multiply(X_EEF_OPT);
+      const camPos = new THREE.Vector3().setFromMatrixPosition(Tcam);
+      camBox.position.copy(camPos);
+      camBox.quaternion.setFromRotationMatrix(Tcam);
+
+      const camZ = new THREE.Vector3(0, 0, 1).transformDirection(Tcam);
+      const rayEnd = camPos.clone().addScaledVector(camZ, camPos.distanceTo(target));
+      rayLine.geometry.setFromPoints([camPos, rayEnd]);
+      rayLine.computeLineDistances();
+
+      for (let i = 0; i < 6; i++) {
+        const deg = THREE.MathUtils.radToDeg(q[i]);
+        document.getElementById('j' + (i + 1)).textContent = (deg >= 0 ? '+' : '') + deg.toFixed(1) + '°';
+      }
+      ikStatus.textContent = ok ? 'IK 6-DOF: Convergió' : 'IK 6-DOF: Límite articular alcanzado';
+      ikStatus.style.color = ok ? '#86efac' : '#fde047';
+    }
+
+    [slX, slY, slZ].forEach(el => {
+      el.addEventListener('input', () => {
+        animDemo = false;
+        document.getElementById('btn-orbit-demo').classList.remove('active');
+        updateArm();
+      });
+    });
+
+    document.getElementById('btn-orbit-demo').addEventListener('click', (e) => {
+      animDemo = !animDemo;
+      e.target.classList.toggle('active', animDemo);
+    });
+    document.getElementById('btn-reset-target').addEventListener('click', () => {
+      animDemo = false;
+      document.getElementById('btn-orbit-demo').classList.remove('active');
+      slX.value = 1.25; slY.value = 0.0; slZ.value = 0.55;
+      updateArm();
+    });
+
+    updateArm();
+
+    // -------------------------------------------------------------------------
+    // Three.js CAD STL Viewer (lazy initialized on Tab 2)
+    // -------------------------------------------------------------------------
+    let cadRenderer, cadCamera, cadControls, cadScene, cadMesh;
+    let cadWireframe = false;
+
+    function initCadViewer() {
+      const cadEl = document.getElementById('cad-viewport');
+      cadScene = new THREE.Scene();
+      cadScene.background = new THREE.Color(0x090e1a);
+
+      cadCamera = new THREE.PerspectiveCamera(42, cadEl.clientWidth / cadEl.clientHeight, 0.1, 2000);
+      cadCamera.position.set(160, 120, 180);
+
+      cadRenderer = new THREE.WebGLRenderer({ antialias: true });
+      cadRenderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      cadRenderer.setSize(cadEl.clientWidth, cadEl.clientHeight);
+      cadEl.appendChild(cadRenderer.domElement);
+
+      cadControls = new OrbitControls(cadCamera, cadRenderer.domElement);
+      cadControls.enableDamping = true;
+
+      cadScene.add(new THREE.AmbientLight(0xffffff, 0.55));
+      const l1 = new THREE.DirectionalLight(0xffffff, 1.1);
+      l1.position.set(200, 300, 200);
+      cadScene.add(l1);
+      const l2 = new THREE.DirectionalLight(0x38bdf8, 0.45);
+      l2.position.set(-200, -100, -150);
+      cadScene.add(l2);
+
+      loadStl('assets/cad/soporte_cuna.stl');
+    }
+
+    const stlLoader = new STLLoader();
+    function loadStl(url) {
+      stlLoader.load(url, (geo) => {
+        if (cadMesh) {
+          cadScene.remove(cadMesh);
+          cadMesh.geometry.dispose();
+        }
+        geo.computeVertexNormals();
+        geo.center();
+        const mat = new THREE.MeshStandardMaterial({
+          color: 0x38bdf8,
+          metalness: 0.25,
+          roughness: 0.42,
+          wireframe: cadWireframe,
+        });
+        cadMesh = new THREE.Mesh(geo, mat);
+        cadMesh.rotation.x = -Math.PI / 2;
+        cadScene.add(cadMesh);
+
+        const box = new THREE.Box3().setFromObject(cadMesh);
+        const size = box.getSize(new THREE.Vector3()).length();
+        cadCamera.position.set(size * 0.9, size * 0.7, size * 0.95);
+        cadControls.target.set(0, 0, 0);
+        cadControls.update();
+      });
+    }
+
+    document.querySelectorAll('.cad-choice').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.cad-choice').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById('cad-desc').textContent = btn.dataset.desc;
+        if (cadInitialized) loadStl(btn.dataset.stl);
+      });
+    });
+
+    document.getElementById('btn-wireframe').addEventListener('click', (e) => {
+      cadWireframe = !cadWireframe;
+      e.target.classList.toggle('active', cadWireframe);
+      if (cadMesh) cadMesh.material.wireframe = cadWireframe;
+    });
+
+    document.getElementById('btn-cad-reset').addEventListener('click', () => {
+      if (!cadMesh) return;
+      const box = new THREE.Box3().setFromObject(cadMesh);
+      const size = box.getSize(new THREE.Vector3()).length();
+      cadCamera.position.set(size * 0.9, size * 0.7, size * 0.95);
+      cadControls.target.set(0, 0, 0);
+      cadControls.update();
+    });
+
+    // Resize & Render loop
+    window.addEventListener('resize', () => {
+      if (armEl.clientWidth > 0) {
+        armCamera.aspect = armEl.clientWidth / armEl.clientHeight;
+        armCamera.updateProjectionMatrix();
+        armRenderer.setSize(armEl.clientWidth, armEl.clientHeight);
+      }
+      if (cadInitialized) {
+        const cadEl = document.getElementById('cad-viewport');
+        if (cadEl.clientWidth > 0) {
+          cadCamera.aspect = cadEl.clientWidth / cadEl.clientHeight;
+          cadCamera.updateProjectionMatrix();
+          cadRenderer.setSize(cadEl.clientWidth, cadEl.clientHeight);
+        }
+      }
+    });
+
+    const clock = new THREE.Clock();
+    function animate() {
+      requestAnimationFrame(animate);
+      if (animDemo) {
+        const t = clock.getElapsedTime() * 0.75;
+        slX.value = (1.25 + 0.30 * Math.sin(t * 0.7)).toFixed(2);
+        slY.value = (0.72 * Math.sin(t)).toFixed(2);
+        slZ.value = (0.58 + 0.22 * Math.cos(t * 1.3)).toFixed(2);
+        updateArm();
+      }
+      armControls.update();
+      armRenderer.render(armScene, armCamera);
+      if (cadInitialized) {
+        cadControls.update();
+        cadRenderer.render(cadScene, cadCamera);
+      }
+    }
+    animate();
+  </script>
+</body>
+</html>

@@ -134,12 +134,18 @@ def row_slots(center_xy, n, size, table_z=0.0, gap=0.010, axis=1):
     return out
 
 
+# caja de la cámara en link_eef (centro, tamaño); None = la de la Orbbec (sim_camera.CAMERA_BOX_*).
+# El ejecutor la fija con la de la ZED (camera_box_center / camera_box_size).
+CAMERA_BOX = None
+
+
 def tool_points(tcp_offset):
     """Puntos de la herramienta en link_eef (homogéneos): vértices de la caja de la cámara (CAD del
     soporte), el borde del cuerpo de la ventosa y su punta."""
     from lite6_handeye.sim_camera import CAMERA_BOX_CENTER, CAMERA_BOX_SIZE
     from lite6_handeye.sim_vacuum import COLLISION_LEN_M, DISC_M, GRIPPER_RADIUS_M
-    c, s = np.array(CAMERA_BOX_CENTER), np.array(CAMERA_BOX_SIZE) / 2.0
+    bc, bs = CAMERA_BOX if CAMERA_BOX is not None else (CAMERA_BOX_CENTER, CAMERA_BOX_SIZE)
+    c, s = np.array(bc), np.array(bs) / 2.0
     pts = [c + s * np.array([sx, sy, sz]) for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)]
     zb = DISC_M + COLLISION_LEN_M
     pts += [[GRIPPER_RADIUS_M * np.cos(a), GRIPPER_RADIUS_M * np.sin(a), zb]

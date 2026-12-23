@@ -80,6 +80,8 @@ y calibrar (`docs/CALIBRACION_HANDEYE.md`).
 | [`docs/PLAN_PENDIENTE.md`](docs/PLAN_PENDIENTE.md) | Bitácora técnica: fases de validación, mediciones y causas de los problemas resueltos |
 | [`docker/README.md`](docker/README.md) | Entorno Docker y simulación |
 | [`cad/adaptador_orbbec/README.md`](cad/adaptador_orbbec/README.md) | Adaptador: geometría, impresión y carga |
+| [`docs/CAMARA_ZED2I.md`](docs/CAMARA_ZED2I.md) | Usar la ZED 2i en lugar de la Orbbec (en preparación) |
+| [`cad/adaptador_zed2i/README.md`](cad/adaptador_zed2i/README.md) | Adaptador ZED 2i: geometría y verificaciones (montado en el robot) |
 
 ## Seguridad
 

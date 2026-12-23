@@ -41,6 +41,8 @@ def _setup(context):
         'geometry_height': g('tool_height'), 'geometry_length': g('tool_length'),
         'geometry_width': g('tool_width'),
     }
+    if g('tool_mesh'):                       # malla de colisión en el marco de link_eef (p. ej. ZED 2i)
+        robot_args.update(geometry_type='mesh', geometry_mesh_filename='file://' + os.path.abspath(g('tool_mesh')))
     if fake:
         actions.append(_include('xarm_moveit_config', 'launch/_robot_moveit_fake.launch.py', robot_args))
     else:
@@ -49,9 +51,10 @@ def _setup(context):
                                 robot_args))
 
     if camera == 'zed':
-        actions.append(_include('zed_wrapper', 'launch/zed_camera.launch.py', {
-            'camera_model': g('zed_camera_model'), 'camera_name': 'zed',
-            'publish_tf': 'false', 'publish_map_tf': 'false', 'publish_urdf': 'true'}))
+        if g('start_camera').lower() == 'true':
+            actions.append(_include('zed_wrapper', 'launch/zed_camera.launch.py', {
+                'camera_model': g('zed_camera_model'), 'camera_name': 'zed',
+                'publish_tf': 'false', 'publish_map_tf': 'false', 'publish_urdf': 'true'}))
     elif camera == 'orbbec':
         try:
             FindPackageShare('orbbec_camera').find('orbbec_camera')
@@ -111,5 +114,10 @@ def generate_launch_description():
         DeclareLaunchArgument('tool_height', default_value='0.05'),
         DeclareLaunchArgument('tool_length', default_value='0.18'),
         DeclareLaunchArgument('tool_width', default_value='0.06'),
+        DeclareLaunchArgument('tool_mesh', default_value='',
+                              description='STL de colisión de la herramienta en link_eef, en vez de la caja '
+                                          '(ZED 2i: <share>/sim/meshes/zed2i_colision.stl)'),
+        DeclareLaunchArgument('start_camera', default_value='true',
+                              description='false: el driver de la cámara corre aparte (ZED: contenedor lite6_zed2i)'),
         OpaqueFunction(function=_setup),
     ])
