@@ -4,6 +4,32 @@ Alternativa a Gazebo (`sim_gazebo.launch.py`) con las mismas interfaces ROS 2: l
 distinguen uno de otro. Necesita GPU NVIDIA. Gazebo sigue igual y es el que hay que usar para el
 seguimiento de personas (ver [Diferencias](#diferencias-con-gazebo)).
 
+## Instalar en otra computadora y abrir la app
+
+Necesita Linux con escritorio, GPU NVIDIA y Docker con acceso a ella (NVIDIA Container Toolkit). Las dos imágenes
+ocupan unos 26 GB. Estos pasos no se han probado todavía desde cero en otro equipo.
+
+```bash
+git clone -b genesis-zed2i https://github.com/Lich00o/Ensamblador_lite6.git
+cd Ensamblador_lite6
+docker compose -f docker/compose.yaml build sim
+docker compose -f docker/compose.yaml build sim-genesis
+docker/start_app_genesis.sh          # ventana de Genesis y app en http://127.0.0.1:8099
+docker/start_app_genesis.sh stop
+```
+
+El armado no usa ninguna red entrenada. La política de la ZED 2i es aparte y opcional; pesa 33 MB y no está en git:
+
+```bash
+mkdir -p docker/data_train_zed_sin_marcos
+curl -fL -o docker/data_train_zed_sin_marcos/best.pt \
+  https://github.com/Lich00o/Ensamblador_lite6/releases/download/red-zed2i-sim-v1/politica_zed2i_sin_marcos.pt
+docker/start_train_zed_sim.sh view 1        # verla mover el robot
+docker/start_train_zed_sim.sh pick --view   # verla tomar y levantar cubos (verde, rojo y amarillo)
+```
+
+**No usar esa red en el robot real:** sus recorridos pasan la cámara a unos 3 mm del antebrazo.
+
 ## Uso
 
 ```bash
