@@ -29,6 +29,7 @@ import json
 import os
 import threading
 import time
+import warnings
 
 import cv2
 import numpy as np
@@ -47,6 +48,7 @@ from trajectory_msgs.msg import JointTrajectoryPoint
 
 from lite6_handeye import assembly_exec as aex
 from lite6_handeye import calib_io
+from lite6_handeye import cube_depth as cd
 from lite6_handeye import cube_survey as cs
 from lite6_handeye import cube_watch as cw
 from lite6_handeye import depth_measure as dm
@@ -118,6 +120,7 @@ class AssemblyExecutorNode(Node):
         # la vista de cerca mide el alto con la profundidad y toma el xy del centroide 3D de la cara superior.
         # La ZED no mide a menos de ~0.3 m: near_view_m debe dejar la cara del cubo a más de eso.
         d('depth_topic', '')
+        d('stereo_baseline_m', cd.ZED_BASELINE_M)   # separación de los lentes
         d('depth_xy', True)                   # usar el centroide 3D de la cara superior como posición
         d('depth_xy_max_shift_m', 0.008)      # si difiere más que esto de la silueta RGB, se usa la RGB
 
@@ -335,6 +338,9 @@ class AssemblyExecutorNode(Node):
             if q_s is None:
                 continue
             T = pp.lite6_fk(q_s) @ self.X
+            if self.P('depth_topic'):                 # la franja izquierda la ve un solo lente: sin profundidad
+                u0 = min(w / 2, cd.blind_px(K[0, 0], h - self.size, float(self.P('stereo_baseline_m'))))
+                corners = [(u0, 0), (w, 0), (w, h_img), (u0, h_img)]
             fp = det.pixel_to_plane(corners, T, K, Dd, self.table_z + self.size)[:, :2]
             cands.append((c, q_s, h))
             polys.append(cw.shrink_poly([tuple(p) for p in fp], float(self.P('scan_edge_m'))))
@@ -378,6 +384,7 @@ class AssemblyExecutorNode(Node):
 
     def twin_inventory(self, inv):
         self.twin_pub(inventory=[{'x': c['x'], 'y': c['y'], 'yaw': c['yaw'], 'color': c['color'] or c['color_guess'],
+                                  'rgb': c.get('rgb'),
                                   'confident': c['confident'], 'bad': c['bad'], 'reachable': c['reachable'],
                                   'edge_mm': 1000 * c.get('edge_m', self.size)} for c in inv])
 
@@ -491,6 +498,16 @@ class AssemblyExecutorNode(Node):
         d = np.frombuffer(m.data, dtype=np.float32 if m.encoding == '32FC1' else np.uint16).reshape(m.height, m.width)
         return d.astype(np.float32) / (1000.0 if m.encoding != '32FC1' else 1.0)
 
+    def grab_depth_median(self, n=3):
+        """Mediana de n imágenes de profundidad (robot quieto): baja el ruido y tapa huecos sueltos."""
+        ds = [self.grab_depth() for _ in range(n)]
+        if any(d is None for d in ds):
+            raise Abort(f'sin imagen de profundidad en {self.P("depth_topic")}')
+        ds = np.where(np.asarray(ds) > 0, ds, np.nan)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')               # píxeles sin dato en ninguna
+            return np.nanmedian(ds, axis=0)
+
     def depth_refine(self, f, T, K):
         """Alto y centroide de la cara superior con la profundidad estéreo (modifica f). Registra todo."""
         dep = self.grab_depth()
@@ -518,6 +535,39 @@ class AssemblyExecutorNode(Node):
             else:
                 msg += ' (muy lejos: uso la RGB)'
         self.log(msg)
+
+    def measure_near_3d(self, c, inv, K, Dd, floor):
+        """Vista de cerca de un cubo hallado con la profundidad: la ZED ya no mide tan cerca, pero se sabe dónde
+        está y cuánto mide de alto, así que basta la silueta. El color solo se informa."""
+        q_t, ok = self.view_q_from(np.array([c['x'], c['y']]), float(self.P('near_view_m')), self.q())
+        if not ok:
+            raise Abort('sin IK para mirar la pieza de cerca')
+        self.move_joint(q_t, floor)
+        time.sleep(0.8)
+        bgr = self.grab_bgr()
+        T = pp.lite6_fk(self.q()) @ self.X
+        f = cd.refine(bgr, c, [o for o in inv if o is not c], self.size, T, K, Dd, self.table_z)
+        if f is None or f['contrast'] < cd.MIN_CONTRAST:
+            self.log('  de cerca: no distingo el borde del cubo')
+            return None
+        f['hue'] = cd.label(bgr, f, self.size, T, K, Dd, self.table_z)
+        f['depth'] = None
+        dbg = det.draw_cube_grid(bgr.copy(), f, self.size, T, K, Dd, self.table_z)
+        cv2.imwrite('/tmp/assembly_near.jpg', dbg)
+        sh = 1000 * np.hypot(f['x'] - c['x'], f['y'] - c['y'])
+        self.log(f'  de cerca: ({1000 * f["x"]:.1f}, {1000 * f["y"]:.1f}) mm, a {sh:.1f} mm de lo visto en el barrido, '
+                 f'silueta {f["residual_px"]:.1f} px, color {cs.hue_to_color(f["hue"])[0]}')
+        if f['residual_px'] > float(self.P('near_max_residual_px')) or sh > 1000 * 0.4 * self.size:
+            return None
+        return self.apply_xy_corr(f)
+
+    def apply_xy_corr(self, f):
+        if self.xy_corr is not None:
+            c = self.xy_corr
+            e = np.array(c['b_mm']) + np.array(c['M']) @ (1000 * np.array([f['x'], f['y']]) - np.array(c['p0_mm']))
+            f['x'], f['y'] = f['x'] - e[0] / 1000.0, f['y'] - e[1] / 1000.0
+            self.log(f'  corrección xy: dx={-e[0]:+.2f} dy={-e[1]:+.2f} mm')
+        return f
 
     def measure_height(self, x: float, y: float, K, Dd, floor: float):
         q_t, ok = self.view_q_from(np.array([x, y]), float(self.P('near_view_m')), self.q())
@@ -557,12 +607,7 @@ class AssemblyExecutorNode(Node):
         f['hue'] = hue
         if self.P('depth_topic'):
             self.depth_refine(f, T, K)
-        if self.xy_corr is not None:
-            c = self.xy_corr
-            e = np.array(c['b_mm']) + np.array(c['M']) @ (1000 * np.array([f['x'], f['y']]) - np.array(c['p0_mm']))
-            f['x'], f['y'] = f['x'] - e[0] / 1000.0, f['y'] - e[1] / 1000.0
-            self.log(f'  corrección xy: dx={-e[0]:+.2f} dy={-e[1]:+.2f} mm')
-        return f
+        return self.apply_xy_corr(f)
 
     def look(self, q_look, floor, K, Dd, ref, center, search, min_sat, residual, dbg_path=None, dbg_poly=None):
         """Va a q_look, toma foto y devuelve (detecciones, tonos)."""
@@ -572,29 +617,37 @@ class AssemblyExecutorNode(Node):
         T = pp.lite6_fk(self.q()) @ self.X
         # Segmenta por cada color por separado: así un cubo que toca otra cosa saturada de otro tono
         # (p. ej. el rojo junto a la cinta verde) no se funde en una sola mancha.
-        found = []
-        for hue_c in cs.HUE_CENTERS.values():
+        found, labels = [], None
+        if self.P('depth_topic'):                     # por la forma 3D; el color solo etiqueta
+            dep = self.grab_depth_median()
+            area = det.zone_mask(bgr.shape, T, K, Dd, center, list(search), self.table_z, margin=0.02)
+            found, labels, bad = cd.detect(bgr, dep, T, K, Dd, self.size, self.table_z, area)
+            for b in bad:
+                self.log(f'  3D: algo que no parece un cubo en {b}')
+        for hue_c in cs.HUE_CENTERS.values() if labels is None else ():
             found += det.detect_cubes_diff(
                 bgr, ref, T, K, Dd, center, list(search), self.size, self.table_z,
                 max_residual_px=residual, min_sat=min_sat, fit_height=True, hue=hue_c,
             )
-        found = cs.dedupe(found, self.size)
+        if labels is None:
+            found = cs.dedupe(found, self.size)
         hues = []
         dbg = bgr.copy()
-        for f in found:
+        for i, f in enumerate(found):
             uv = det.project([[f['x'], f['y'], self.table_z + f['height']]], T, K, Dd)[0]
-            hues.append(det.dominant_hue(bgr, uv, r=6))
-            sil = det.cube_silhouette([f['x'], f['y'], f['yaw']], self.size, T, K, Dd, self.table_z, f['height'])
-            cv2.polylines(dbg, [sil.astype(np.int32)], True, (255, 255, 255), 2)
+            hues.append(det.dominant_hue(bgr, uv, r=6) if labels is None else labels[i])
+            det.draw_cube_grid(dbg, f, self.size, T, K, Dd, self.table_z)
+            f['rgb'] = cd.top_rgb(bgr, f, self.size, T, K, Dd, self.table_z)
+            f['closeup'] = det.cube_closeup(bgr, f, self.size, T, K, Dd, self.table_z)
             name, _ = cs.hue_to_color(hues[-1])
-            cv2.putText(dbg, f'{name} H={hues[-1] if hues[-1] is None else round(hues[-1])} r={f["residual_px"]:.1f}',
+            cv2.putText(dbg, f'{name} H={round(hues[-1]) if isinstance(hues[-1], float) else "-"} r={f["residual_px"]:.1f}',
                         (int(uv[0]) - 60, int(uv[1]) - 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
         if dbg_poly is not None:                      # parte de la foto que cuenta en el barrido
             uv = det.project([[x, y, self.table_z + self.size] for x, y in dbg_poly], T, K, Dd)
             cv2.polylines(dbg, [uv.astype(np.int32)], True, (0, 200, 255), 2)
         cv2.imwrite('/tmp/assembly_look.jpg', dbg)   # última vista analizada (depuración)
         if dbg_path:
-            cv2.imwrite(dbg_path, cv2.resize(dbg, (dbg.shape[1] // 2, dbg.shape[0] // 2)))
+            cv2.imwrite(dbg_path, dbg)         # a tamaño completo: la cuadrícula de 5 mm se ve al ampliar
         return found, hues
 
     def check_assembly_zone_free(self, steps, K, Dd, floor):
@@ -602,7 +655,9 @@ class AssemblyExecutorNode(Node):
         txy = np.array([s.target_xy for s in steps])
         c = txy.mean(axis=0)
         span = float(np.max(np.ptp(txy, axis=0))) + self.size + 0.06
-        q_v, ok = self.view_q_from(c, float(self.P('verify_view_m')), self.q())
+        # con profundidad hay que mirar desde más lejos que el mínimo de la cámara
+        view = float(self.P('survey_view_m' if self.P('depth_topic') else 'verify_view_m'))
+        q_v, ok = self.view_q_from(c, view, self.q())
         if not ok:
             self.log('zona de ensamble: sin IK para mirarla, no se revisa')
             return
@@ -628,11 +683,19 @@ class AssemblyExecutorNode(Node):
         T = pp.lite6_fk(self.q()) @ self.X
         base_z = st.target_top_z - self.size          # sobre qué se apoya (mesa o cubos de abajo)
         hue = cs.HUE_CENTERS.get(want) if want else None
-        found = det.detect_cubes_diff(
-            bgr, None, T, K, Dd, st.target_xy, [0.07, 0.07], self.size, base_z,
-            max_residual_px=float(self.P('max_residual_px')) * 2.0,
-            min_sat=int(self.P('wide_min_saturation')), fit_height=False, hue=hue,
-        )
+        if self.P('depth_topic'):
+            seed = {'x': st.target_xy[0], 'y': st.target_xy[1], 'yaw': st.piece_yaw, 'height': self.size}
+            side = [{'x': p[0], 'y': p[1], 'yaw': p[2], 'height': self.size} for p in self.placed
+                    if abs(p[3] - st.target_top_z) < 0.5 * self.size]
+            f = cd.refine(bgr, seed, side, self.size, T, K, Dd, base_z)
+            found = [f] if f and f['contrast'] >= cd.MIN_CONTRAST \
+                and f['residual_px'] <= float(self.P('max_residual_px')) * 2.0 else []
+        else:
+            found = det.detect_cubes_diff(
+                bgr, None, T, K, Dd, st.target_xy, [0.07, 0.07], self.size, base_z,
+                max_residual_px=float(self.P('max_residual_px')) * 2.0,
+                min_sat=int(self.P('wide_min_saturation')), fit_height=False, hue=hue,
+            )
         if not found:
             self.log(f'  verificación {st.name}: no veo la pieza en su destino')
             return None
@@ -644,6 +707,20 @@ class AssemblyExecutorNode(Node):
         self.log(f'  verificación {st.name}: error {err["err_mm"]:.1f} mm (dx {dx:+.1f}, dy {dy:+.1f}), '
                  f'giro {dyaw:+.1f}°, residuo {f["residual_px"]:.1f} px')
         return err
+
+    def save_closeups(self, seen, tag):
+        """Un recorte por cubo del barrido (cuadrícula de 5 mm y centro interpretado) para la web."""
+        out = []
+        for f in seen:
+            if f.get('closeup') is None:
+                continue
+            if 'img' not in f:
+                f['img'] = f'cubo_{tag}_{len(out) + 1}.jpg'
+                cv2.imwrite(f'{SCAN_DIR}/{f["img"]}', f['closeup'])
+            out.append({'img': f['img'], 'rgb': f.get('rgb'), 'color': cs.hue_to_color(f['hue_meas'])[0], 'x': f['x'], 'y': f['y'],
+                        'yaw': f['yaw'], 'height': f.get('height_m', f['height']), 'residual_px': f['residual_px'],
+                        'ok': f['residual_px'] <= float(self.P('conf_residual_px'))})
+        return out
 
     def survey(self, K, Dd, steps, floor):
         """Inventario de cubos: barre el área de trabajo con las vistas aéreas y une lo visto."""
@@ -680,7 +757,8 @@ class AssemblyExecutorNode(Node):
             for it in inv:
                 it['reachable'] = it['reachable'] and cs.in_pick_area(it['x'], it['y'], self.r_lim, self.deg_lim)
             self.twin_inventory(inv)
-            self.twin_pub(scan={'n': i + 1, 'total': len(self.scan_views), 'stamp': stamp})
+            self.twin_pub(scan={'n': i + 1, 'total': len(self.scan_views), 'stamp': stamp,
+                                'cubes': self.save_closeups(seen, f'v{i + 1}')})
             self.log(f'barrido {i + 1}/{len(self.scan_views)} ({1000 * c[0]:.0f}, {1000 * c[1]:.0f}) mm '
                      f'a {1000 * h:.0f} mm: {len(found)} detección(es)')
         self.log(f'barrido del área: {cs.summary(inv)}')
@@ -699,12 +777,14 @@ class AssemblyExecutorNode(Node):
                 how = 'identificado desde arriba' if c['confident'] else 'color dudoso, confirmo de cerca'
                 self.log(f'{st.name} ({want or "cualquier color"}): voy a ({1000 * c["x"]:.0f}, '
                          f'{1000 * c["y"]:.0f}) mm, {how}' + (f'; {c["why"]}' if c.get('why') else ''))
-                f = self.measure_height(c['x'], c['y'], K, Dd, floor)
+                near3d = bool(self.P('depth_topic')) and float(self.P('near_view_m')) - self.size < cd.ZED_MIN_M
+                f = self.measure_near_3d(c, inv, K, Dd, floor) if near3d else \
+                    self.measure_height(c['x'], c['y'], K, Dd, floor)
                 if f is None:
                     c['bad'] = True
                     self.log('  de cerca no lo veo: descartado')
                     continue
-                check = bool(self.P('confirm_height'))
+                check = bool(self.P('confirm_height')) or near3d
                 etol = float(self.P('edge_tol_mm')) / 1000.0
                 ok, why, seen = cs.confirm(want, f['hue'], f['height'], self.size, check_size=check,
                                            edge_near=f.get('edge_m') if etol > 0 else None,
@@ -714,6 +794,7 @@ class AssemblyExecutorNode(Node):
                     cs.mark_rejected(c, seen, want)
                     continue
                 inv.remove(c)
+                self.twin_part(st.name, seen=seen, rgb=c.get('rgb'))      # con qué cubo se arma de verdad
                 k = max(1, int(round(f['height'] / self.size))) if check else 1
                 self.log(f'  agarro a {1000 * k * self.size:.0f} mm')
                 return f['x'], f['y'], f['yaw'], self.table_z + k * self.size, inv

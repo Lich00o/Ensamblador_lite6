@@ -175,7 +175,7 @@ class CubeWatcher:
         """Carga el mapa con el inventario del barrido del ejecutor (toda el área de trabajo). Después la
         cámara en vivo solo corrige lo que cae dentro de su vista: lo que ya no ve sigue en el mapa."""
         self.world = [{'x': float(c['x']), 'y': float(c['y']), 'yaw': float(c.get('yaw', 0.0)),
-                       'color': c.get('color') or c.get('color_guess'), 'hue': c.get('hue'),
+                       'color': c.get('color') or c.get('color_guess'), 'hue': c.get('hue'), 'rgb': c.get('rgb'),
                        'residual_px': float(c.get('residual_px', 0.0)),
                        'edge_mm': 1000 * float(c.get('edge_m', self.size)),
                        'reachable': bool(c.get('reachable', True)), 'in_assembly': False,

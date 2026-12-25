@@ -106,6 +106,7 @@ y calibrar (`docs/CALIBRACION_HANDEYE.md`).
 | [`docker/README.md`](docker/README.md) | Entorno Docker y simulación |
 | [`cad/adaptador_orbbec/README.md`](cad/adaptador_orbbec/README.md) | Adaptador: geometría, impresión y carga |
 | [`docs/CAMARA_ZED2I.md`](docs/CAMARA_ZED2I.md) | Usar la ZED 2i en lugar de la Orbbec (calibración real sin resolver) |
+| [`docs/SIM_GENESIS.md`](docs/SIM_GENESIS.md) | Simulador alternativo con Genesis World (GPU NVIDIA), mismas interfaces que Gazebo |
 | [`cad/adaptador_zed2i/README.md`](cad/adaptador_zed2i/README.md) | Adaptador ZED 2i: geometría y verificaciones (montado en el robot) |
 
 ## Seguridad

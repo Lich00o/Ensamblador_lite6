@@ -106,23 +106,24 @@ def _sample_boundary(poly, n=60):
     return np.array(out)
 
 
-def fit_cube(contour, size, T_base_opt, K, D, table_z=0.0, fit_height=False):
+def fit_cube(contour, size, T_base_opt, K, D, table_z=0.0, fit_height=False, height=None):
     """Pose (x, y, yaw) del cubo cuya silueta mejor coincide con el contorno. Devuelve (pose, residuo_px).
     fit_height: también ajusta el alto del prisma apoyado en la mesa (pila de cubos): pose = (x, y, yaw, alto).
-    El tamaño conocido de la base fija la escala, así que el alto se deduce de la proyección."""
+    El tamaño conocido de la base fija la escala, así que el alto se deduce de la proyección.
+    height: alto conocido, si no es una arista (pila)."""
     obs = contour[::max(1, len(contour) // 120)]
     # inicio: centroide del contorno proyectado a media altura; yaw del rectángulo mínimo
     m = cv2.moments(contour)
     c_uv = [m['m10'] / m['m00'], m['m01'] / m['m00']]
-    x0, y0, _ = pixel_to_plane([c_uv], T_base_opt, K, D, table_z + size / 2.0)[0]
+    x0, y0, _ = pixel_to_plane([c_uv], T_base_opt, K, D, table_z + (height or size) / 2.0)[0]
     box = cv2.boxPoints(cv2.minAreaRect(contour))
-    e = pixel_to_plane(box[:2], T_base_opt, K, D, table_z + size)
+    e = pixel_to_plane(box[:2], T_base_opt, K, D, table_z + (height or size))
     yaw0 = float(np.arctan2(e[1, 1] - e[0, 1], e[1, 0] - e[0, 0])) % (np.pi / 2)
 
     def cost(p):
         if fit_height and not (0.5 * size < p[3] < 6.0 * size):
             return 1e3
-        sil = cube_silhouette(p, size, T_base_opt, K, D, table_z, p[3] if fit_height else None)
+        sil = cube_silhouette(p, size, T_base_opt, K, D, table_z, p[3] if fit_height else height)
         a = _poly_dist(sil, obs)                                       # contorno -> modelo
         b = _poly_dist(contour, _sample_boundary(sil))                 # modelo -> contorno
         return float(np.mean(a) + np.mean(b)) / 2.0
@@ -233,7 +234,7 @@ def detect_cubes_diff(bgr, ref_bgr, T_base_opt, K, D, zone_center, zone_size, si
         if res <= max_residual_px:
             h = float(pose[3]) if fit_height else float(size)
             out.append({'x': float(pose[0]), 'y': float(pose[1]), 'yaw': float(pose[2]), 'residual_px': res,
-                        'height': h,
+                        'height': h, 'contour': c,
                         'edge_m': edge_estimate(c, pose[:3], size, T_base_opt, K, D, table_z, h)})
     return sorted(out, key=lambda d: (round(d['x'], 2), d['y']))
 
@@ -249,3 +250,54 @@ def edge_estimate(contour, pose, size, T_base_opt, K, D, table_z=0.0, height=Non
     if a_model <= 0:
         return float(size)
     return float(size * np.sqrt(a_obs / a_model))
+
+
+def draw_cube_grid(img, f, size, T_base_opt, K, D, table_z=0.0, step=0.005, origin=(0.0, 0.0), scale=1.0):
+    """Dibuja en img cómo se interpretó el cubo f (dict de detect_cubes_diff): cuadrícula de `step` m sobre su
+    cara superior, ejes y centro en rojo (ahí apuntaría la ventosa), silueta ajustada en blanco y, si f trae
+    'contour', el contorno realmente visto en celeste: si no coinciden, el centro no es confiable.
+    origin y scale: recorte y ampliación de img respecto de la foto original."""
+    def px(uv):                                    # 4 bits de fracción de píxel (shift=4)
+        p = (np.asarray(uv, float) - origin) * scale + (scale - 1) / 2.0
+        return np.round(np.clip(p, -1e5, 1e5) * 16).astype(np.int32)
+
+    def poly(uv, color, thick):
+        cv2.polylines(img, [px(uv).reshape(-1, 1, 2)], True, color, thick, cv2.LINE_AA, 4)
+
+    h = f.get('height', size)
+    c, s, half = np.cos(f['yaw']), np.sin(f['yaw']), size / 2.0
+    n = int(np.floor(half / step + 1e-6))
+    ends = [(a, b) for d in step * np.arange(-n, n + 1) for a, b in (((d, -half), (d, half)), ((-half, d), (half, d)))]
+    ends.sort(key=lambda e: any(abs(e[0][k]) + abs(e[1][k]) < 1e-9 for k in (0, 1)))    # los ejes, encima
+    pts = [[f['x'] + c * u - s * v, f['y'] + s * u + c * v, table_z + h] for e in ends for u, v in e]
+    uv = px(project(pts + [[f['x'], f['y'], table_z + h]], T_base_opt, K, D))
+    if f.get('contour') is not None:
+        poly(f['contour'], (255, 255, 0), 1)
+    poly(cube_silhouette((f['x'], f['y'], f['yaw']), size, T_base_opt, K, D, table_z, h), (255, 255, 255), 1)
+    uv = [tuple(map(int, p)) for p in uv]
+    for i in range(len(ends) - 2):
+        cv2.line(img, uv[2 * i], uv[2 * i + 1], (0, 0, 0), 1, cv2.LINE_AA, 4)
+    r = max(2.0, 1.2 * scale)
+    for color, extra in (((255, 255, 255), 2), ((0, 0, 255), 0)):      # borde blanco: se ve también en un cubo rojo
+        for i in (len(ends) - 2, len(ends) - 1):
+            cv2.line(img, uv[2 * i], uv[2 * i + 1], color, 1 + extra, cv2.LINE_AA, 4)
+        cv2.circle(img, uv[-1], int(16 * (r + extra)), color, -1, cv2.LINE_AA, 4)
+    return img
+
+
+def cube_closeup(bgr, f, size, T_base_opt, K, D, table_z=0.0, out_px=360):
+    """Recorte ampliado (out_px x out_px) del cubo f con draw_cube_grid encima. None si queda fuera de la foto."""
+    sil = cube_silhouette((f['x'], f['y'], f['yaw']), size, T_base_opt, K, D, table_z, f.get('height', size))
+    if not np.all(np.isfinite(sil)):
+        return None
+    lo, hi = sil.min(axis=0), sil.max(axis=0)
+    side = int(np.ceil(1.4 * (hi - lo).max()))
+    x0, y0 = np.floor((lo + hi - side) / 2.0).astype(int)
+    ih, iw = bgr.shape[:2]
+    xa, ya, xb, yb = max(0, x0), max(0, y0), min(iw, x0 + side), min(ih, y0 + side)
+    if xa >= xb or ya >= yb or side > 4 * max(iw, ih):
+        return None
+    crop = np.zeros((side, side, 3), np.uint8)
+    crop[ya - y0:yb - y0, xa - x0:xb - x0] = bgr[ya:yb, xa:xb]
+    out = cv2.resize(crop, (out_px, out_px), interpolation=cv2.INTER_CUBIC)
+    return draw_cube_grid(out, f, size, T_base_opt, K, D, table_z, origin=(x0, y0), scale=out_px / side)

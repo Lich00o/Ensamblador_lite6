@@ -14,6 +14,7 @@ __pycache__/
 # docker/data: se versionan scripts (sim_scripts/, webapp), calibraciones (*.yaml, *.npz),
 # jtc_streaming.yaml y models/README.md. Fuera: grabaciones, modelos y capturas.
 docker/data_zed_calib_sim/
+docker/data_train_zed*/
 docker/data/diag/
 docker/data/reid_dump/
 docker/data/person_usd/

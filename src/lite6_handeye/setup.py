@@ -48,6 +48,7 @@ setup(
             'person_tracker = lite6_handeye.person_tracker_node:main',
             'orbbec_uvc = lite6_handeye.orbbec_uvc_node:main',
             'sim_vacuum = lite6_handeye.sim_vacuum_node:main',
+            'genesis_sim_node = lite6_handeye.genesis_sim_node:main',
             'pick_place = lite6_handeye.pick_place_node:main',
             'handover = lite6_handeye.handover_node:main',
             'assembly_executor = lite6_handeye.assembly_executor_node:main',

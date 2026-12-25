@@ -64,6 +64,7 @@ ros2 service call /assembly_executor/assemble std_srvs/srv/Trigger {}
 | `view_yaw_offsets_deg`, `camera_clearance_m`, `path_clearance_m` | `[0,-90,180,90]`, 0.015, 0.008 | autocolisión cámara-brazo (`self_collision.py`): cada vista prueba esos giros de cámara y usa el primero con holgura; cada traslado articular se revisa y, si no hay holgura, pasa por la vista de reposo o aborta sin moverse |
 | `home_xy` | `[0.28, 0.0]` | vista de reposo (cámara a `wide_view_m`) |
 | `conf_residual_px`, `hue_tol` | 6.0, 10.0 | exigencia para identificar desde arriba |
+| `depth_topic` | vacío | con la ZED 2i: los cubos se encuentran por su forma 3D (`cube_depth.py`) y el color solo los etiqueta (también blanco, gris y negro). Vacío: se segmentan por color, solo los 8 tonos de `HUE_CENTERS`. Probado solo en Genesis, con ruido de profundidad supuesto |
 | `confirm_height` | `false` | exigir alto = múltiplo de la arista (solo con un alto confiable, p. ej. profundidad) |
 | `xy_correction` | `false` | aplica `xy_correction.yaml` (medida en x 255–347, y −71..80 mm; fuera extrapola) |
 | `start_step` | 1 | retomar desde esa pieza si las anteriores ya están colocadas |

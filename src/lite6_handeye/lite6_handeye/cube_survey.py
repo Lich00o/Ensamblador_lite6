@@ -32,6 +32,7 @@ HUE_CENTERS = {
     'morado': 140.0,
     'rosa': 162.0,
 }
+ACHROMATIC = ('blanco', 'gris', 'negro')     # etiquetas sin tono (cube_depth.label)
 ALIASES = {'cian': 'celeste', 'calipso': 'celeste', 'red': 'rojo', 'green': 'verde', 'blue': 'azul'}
 
 
@@ -44,6 +45,8 @@ def hue_to_color(hue: float | None) -> tuple[str | None, float]:
     """(nombre del color más cercano, distancia de tono a su centro). (None, inf) si no hay tono."""
     if hue is None:
         return None, float('inf')
+    if isinstance(hue, str):                 # ya es una etiqueta (blanco, gris, negro)
+        return hue, 0.0
     name = min(HUE_CENTERS, key=lambda n: hue_dist(hue, HUE_CENTERS[n]))
     return name, hue_dist(hue, HUE_CENTERS[name])
 
@@ -69,8 +72,8 @@ def parse_piece_colors(text: str) -> dict[str, str]:
             raise ValueError(f'piece_colors: falta ":" en {item!r} (formato pieza:color)')
         name, color = (s.strip() for s in item.split(':', 1))
         color = ALIASES.get(color.lower(), color.lower())
-        if color not in HUE_CENTERS:
-            raise ValueError(f'piece_colors: color {color!r} desconocido (usar {", ".join(HUE_CENTERS)})')
+        if color not in HUE_CENTERS and color not in ACHROMATIC:
+            raise ValueError(f'piece_colors: color {color!r} desconocido (usar {", ".join([*HUE_CENTERS, *ACHROMATIC])})')
         out[name] = color
     return out
 
@@ -198,6 +201,7 @@ def build_inventory(found: list[dict], hues: list[float | None], size: float, re
             'x': float(f['x']), 'y': float(f['y']), 'yaw': float(f['yaw']),
             'height': float(f.get('height', size)), 'residual_px': float(f['residual_px']),
             'edge_m': float(f.get('edge_m', size)),
+            'rgb': f.get('rgb'),                     # color visto, para dibujarlo igual
             'hue': hue, 'color': name if confident else None, 'color_guess': name,
             'confident': bool(confident),
             'layers': max(1, int(round(float(f.get('height', size)) / size))),

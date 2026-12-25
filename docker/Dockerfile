@@ -24,8 +24,11 @@ RUN mkdir -p src && vcs import --recursive --shallow src < /tmp/sim.repos
 COPY src/lite6_handeye src/lite6_handeye
 
 # Sin rosdep: su base de datos vive en raw.githubusercontent.com, bloqueado en algunas redes.
+# Primero se alinean los paquetes ROS de la imagen base: si apt actualiza solo algunos (p. ej. rclcpp sin
+# rcl), xarm_api no enlaza ("undefined reference" en librclcpp.so).
 COPY docker/install_deps.py /usr/local/bin/install_deps.py
 RUN apt-get update \
+    && apt-get install -y --only-upgrade 'ros-jazzy-*' \
     && python3 /usr/local/bin/install_deps.py src \
     && rm -rf /var/lib/apt/lists/*
 

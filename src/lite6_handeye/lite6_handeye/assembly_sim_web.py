@@ -208,6 +208,9 @@ HTML = r"""<!doctype html>
       <label style="font-size:12px;display:block;margin-bottom:6px">Configuración
         <select id="runSel" style="width:100%"></select>
       </label>
+      <div style="font-size:12px;margin-bottom:6px">Color del cubo para cada pieza
+        <div id="pieceColors"></div>
+      </div>
       <div style="font-size:12px;margin-bottom:6px">Zona de armado (centro y giro)
         <div style="display:flex;gap:4px;align-items:center;margin-top:3px">
           X <input id="zx" type="number" step="0.01" style="width:62px"> Y <input id="zy" type="number" step="0.01" style="width:62px">
@@ -234,6 +237,10 @@ HTML = r"""<!doctype html>
       <div id="scanBox" style="display:none;margin-top:8px">
         <div id="scanInfo" style="font-size:12px;color:var(--muted);margin-bottom:4px"></div>
         <div id="scanImgs" style="display:grid;grid-template-columns:1fr 1fr;gap:4px"></div>
+        <div id="cubeInfo" style="display:none;font-size:12px;color:var(--muted);margin:8px 0 4px">
+          Centro interpretado de cada cubo: punto rojo = centro, cuadrícula = 5 mm, blanco = cubo calculado,
+          celeste = borde visto. Si blanco y celeste no coinciden, el centro no es confiable.</div>
+        <div id="cubeImgs" style="display:grid;grid-template-columns:1fr 1fr;gap:6px"></div>
       </div>
       <div id="runMsg" style="font-size:12px;margin-top:6px;color:var(--muted)">
         Elegí una configuración: se ve su plan en la vista. Antes de iniciar: zona de ensamble vacía,
@@ -419,7 +426,7 @@ function draw() {
   });
   // Gemelo: cubos vistos por la cámara en la mesa (inventario del último survey)
   (fr.inventory || []).forEach(c => {
-    const s = 0.03, col = COLOR_RGB[c.color] || [0.6, 0.6, 0.6];
+    const s = 0.03, col = c.rgb || COLOR_RGB[c.color] || [0.6, 0.6, 0.6];
     const out = c.bad ? '#ef4444' : (c.confident ? 'rgba(226,232,240,0.7)' : 'rgba(250,204,21,0.9)');
     const fade = c.age_s != null && c.age_s > 20 ? 0.5 : 1;   // visto hace rato (fuera de la vista actual)
     polys = polys.concat(boxFaces([c.x, c.y, tz + s / 2], [s, s, s], col, (c.confident ? 0.75 : 0.35) * fade, out));
@@ -542,7 +549,7 @@ async function loadSim() {
   const r = await fetch(`/api/simulate?usd=${encodeURIComponent(usd)}&ox=${ox}&oy=${oy}&oyaw=${oyaw}`);
   const data = await r.json();
   if (!r.ok) { errBox.textContent = data.error || 'Error cargando simulación'; errBox.style.display = 'block'; return; }
-  sim = data; fIdx = 0;
+  sim = data; sim.usd_key = usd; fIdx = 0;
   const scrub = document.getElementById('scrub');
   scrub.max = sim.frames.length - 1; scrub.value = 0;
   document.getElementById('warnBox').innerHTML = (sim.warns || []).map(w => `<div class="warn">⚠ ${w}</div>`).join('');
@@ -590,7 +597,57 @@ document.getElementById('btnLoad').onclick = loadSim;
 // ================= Gemelo digital (robot real) =================
 const COLOR_RGB = window.COLOR_RGB = { rojo: [0.86, 0.15, 0.15], naranja: [0.96, 0.5, 0.1], amarillo: [0.95, 0.8, 0.1],
   verde: [0.13, 0.7, 0.3], celeste: [0.2, 0.7, 0.95], cian: [0.2, 0.7, 0.95], azul: [0.15, 0.3, 0.9],
-  morado: [0.55, 0.25, 0.8], rosa: [0.95, 0.4, 0.65] };
+  morado: [0.55, 0.25, 0.8], rosa: [0.95, 0.4, 0.65],
+  blanco: [0.95, 0.95, 0.95], gris: [0.45, 0.45, 0.45], negro: [0.08, 0.08, 0.08] };
+const ANY_RGB = [0.62, 0.66, 0.72];
+// Color pedido para cada pieza: el elegido en la web; si no se tocó, el que muestra el diseño. Así se arma lo que se ve.
+const pieceSel = {};
+let lastInv = [], freeInv = [], selKey = '';
+const pieceKey = pm => (sim.usd_key || '') + '|' + pm.name;
+function nearestColor(rgb) {
+  const d = n => COLOR_RGB[n].reduce((s, v, i) => s + (v - rgb[i]) ** 2, 0);
+  return Object.keys(COLOR_RGB).filter(n => n !== 'cian').reduce((a, b) => d(b) < d(a) ? b : a);
+}
+function wanted(pm) {
+  const k = pieceKey(pm);
+  if (!(k in pieceSel)) pieceSel[k] = nearestColor(pm.design || pm.color);
+  return pieceSel[k];
+}
+// Tal como lo vio la cámara, si hay uno de ese color en la mesa; si no, el color de catálogo
+function seenRgb(name) {
+  const c = lastInv.find(c => c.color === name && c.rgb);
+  return c ? c.rgb : (COLOR_RGB[name] || ANY_RGB);
+}
+function showPieceColors(running) {
+  const box = document.getElementById('pieceColors');
+  const count = n => freeInv.filter(c => c.color === n).length;
+  const names = Object.keys(COLOR_RGB).filter(n => n !== 'cian');
+  const key = JSON.stringify([sim.parts.map(pm => [pieceKey(pm), wanted(pm)]), names.map(count), running]);
+  if (key === selKey || box.contains(document.activeElement)) return;
+  selKey = key;
+  box.innerHTML = '';
+  for (const pm of sim.parts) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:6px;align-items:center;margin-top:3px';
+    const sw = document.createElement('span'), sel = document.createElement('select');
+    sw.style.cssText = 'width:14px;height:14px;border-radius:4px;border:1px solid var(--border);background:' + rgbStr(seenRgb(wanted(pm)));
+    sel.style.flex = '1'; sel.dataset.piece = pm.name; sel.disabled = running;
+    sel.add(new Option('cualquiera', ''));
+    for (const n of names) sel.add(new Option(n + (lastInv.length ? ` (${count(n)} en la mesa)` : ''), n));
+    sel.value = wanted(pm);
+    sel.onchange = () => { pieceSel[pieceKey(pm)] = sel.value; sel.blur(); selKey = ''; showPieceColors(false); };
+    const lb = document.createElement('span'); lb.textContent = pm.name; lb.style.minWidth = '70px';
+    row.append(sw, lb, sel); box.appendChild(row);
+  }
+  const need = {};
+  sim.parts.forEach(pm => { const w = wanted(pm); if (w) need[w] = (need[w] || 0) + 1; });
+  const miss = lastInv.length && !running ? Object.keys(need).filter(n => need[n] > count(n)) : [];
+  if (miss.length) {
+    const w = document.createElement('div'); w.className = 'warn';
+    w.textContent = '⚠ Según el último barrido no alcanzan los cubos de color: ' + miss.join(', ');
+    box.appendChild(w);
+  }
+}
 let live = false, liveTimer = null, liveKey = '', liveBusy = false;
 
 let runSelUsd = null;
@@ -655,7 +712,13 @@ function zoneConflicts(inventory) {
   const y0 = Math.min(...T.map(t => t[1])) - m, y1 = Math.max(...T.map(t => t[1])) + m;
   return inventory.filter(c => c.x >= x0 && c.x <= x1 && c.y >= y0 && c.y <= y1);
 }
+let selSynced = false;
 async function ensureLiveSim(tw) {
+  const rs = document.getElementById('runSel');
+  if (!selSynced && rs.options.length && tw.usd) {       // al abrir: la configuración que ya tiene el ejecutor
+    selSynced = true;
+    if ([...rs.options].some(o => o.value === tw.usd)) { rs.value = tw.usd; runSelUsd = tw.usd; }
+  }
   // en curso: el ensamble del ejecutor; detenido: el elegido en "Robot real · armado"
   const usd = tw.running || !runSelUsd ? tw.usd : runSelUsd;
   tw = { ...tw, usd };
@@ -689,9 +752,12 @@ async function pollLive() {
     if (!sim) return;
     sim.pick_area = tw.pick_area || { r_m: [0.15, 0.42], deg: [-90, 90] };
     const tz = sim.table_z || 0, P = tw.parts || {};
+    lastInv = (tw.inventory || []).filter(c => !c.bad);
     const parts = sim.parts.map((pm, i) => {
       const t = P[pm.name] || {};
-      if (t.color && COLOR_RGB[t.color]) pm.color = COLOR_RGB[t.color];
+      if (!pm.design) pm.design = pm.color;
+      const want = tw.running ? t.color : wanted(pm);
+      pm.color = t.rgb || (t.seen && COLOR_RGB[t.seen]) || (want ? seenRgb(want) : ANY_RGB);
       let center = null;
       if (t.status === 'colocado') center = pm.target_center;
       else if (tw.carried === pm.name) center = [d.tcp[0], d.tcp[1], d.tcp[2] - pm.size[2] / 2];
@@ -709,6 +775,7 @@ async function pollLive() {
     const inventory = src.filter(c => !taken.some(p => Math.hypot(p[0] - c.x, p[1] - c.y) < 0.02) &&
                                       !placedXY.some(p => Math.hypot(p[0] - c.x, p[1] - c.y) < 0.02) &&
                                       !(tw.carried && d.tcp && Math.hypot(d.tcp[0] - c.x, d.tcp[1] - c.y) < 0.03));
+    freeInv = inventory.filter(c => !c.bad);                 // sin los que ya se usaron
     const ai = sim.parts.findIndex(pm => pm.name === tw.active);
     twRunning = !!tw.running;
     const clash = tw.running ? [] : zoneConflicts(inventory);
@@ -722,6 +789,7 @@ async function pollLive() {
     document.getElementById('btnStop').disabled = !tw.running;
     document.getElementById('btnScan').disabled = !!tw.running;
     showScan(tw.scan);
+    showPieceColors(!!tw.running);
     document.getElementById('runSel').disabled = !!tw.running;
     if (!tw.running) Object.keys(P).forEach(k => { if (!sim.parts.some(pm => pm.name === k)) delete P[k]; });
     sim.frames = [{ q_deg: d.q_deg, links: d.links, tcp: d.tcp, vacuum: !!tw.vacuum,
@@ -785,7 +853,7 @@ document.getElementById('btnRun').onclick = async () => {
   if (!confirm(`Iniciar el armado "${name}" en el robot REAL.\n\n` +
                '¿Zona de ensamble vacía, cubos sobre la mesa y nadie dentro del área del robot?')) return;
   const m = document.getElementById('runMsg');
-  const body = { usd: sel.value, piece_colors: '' };
+  const body = { usd: sel.value, piece_colors: sim.parts.filter(wanted).map(pm => `${pm.name}:${wanted(pm)}`).join(',') };
   if (runOrigin) { body.origin_xy = runOrigin.xy; body.origin_yaw_deg = runOrigin.yaw; }
   const rg = parseFloat(document.getElementById('relGap').value);
   if (Number.isFinite(rg)) body.release_gap_mm = rg;
@@ -818,6 +886,18 @@ function showScan(sc) {
     const a = document.createElement('a'); a.href = url; a.target = '_blank';
     a.innerHTML = `<img src="${url}" style="width:100%;border-radius:4px;display:block" title="vista ${i}">`;
     box.appendChild(a);
+  }
+  const cubes = sc.cubes || [], cb = document.getElementById('cubeImgs');
+  document.getElementById('cubeInfo').style.display = cubes.length ? '' : 'none';
+  cb.innerHTML = '';
+  for (const c of cubes) {
+    const url = `/api/scan/${c.img}?t=${encodeURIComponent(sc.stamp)}`, d = document.createElement('div');
+    d.innerHTML = `<a href="${url}" target="_blank"><img src="${url}" style="width:100%;border-radius:4px;display:block"></a>
+      <div style="font-size:11px;font-variant-numeric:tabular-nums"><span style="display:inline-block;width:10px;height:10px;border-radius:2px;border:1px solid var(--border);background:${rgbStr(c.rgb || ANY_RGB)}"></span> <b>${c.color || 'sin color'}</b>
+      x ${(1000 * c.x).toFixed(1)} · y ${(1000 * c.y).toFixed(1)} mm · giro ${(c.yaw * 180 / Math.PI).toFixed(0)}°<br>
+      <span style="color:${c.ok ? '#22c55e' : '#f59e0b'}">ajuste ${c.residual_px.toFixed(1)} px</span>
+      · alto calculado ${(1000 * c.height).toFixed(0)} mm</div>`;
+    cb.appendChild(d);
   }
 }
 document.getElementById('btnStop').onclick = async () => {
@@ -967,7 +1047,7 @@ window.draw3d = function (sim, fr) {
     if (ps.center) box(ps.center, pm.size, pm.color, 1, fr.active_idx === i ? 0xffffff : 0x0f172a);
   });
   (fr.inventory || []).forEach(c => {
-    const s = 0.03, col = (window.COLOR_RGB || {})[c.color] || [0.6, 0.6, 0.6];
+    const s = 0.03, col = c.rgb || (window.COLOR_RGB || {})[c.color] || [0.6, 0.6, 0.6];
     const fade = c.age_s != null && c.age_s > 20 ? 0.5 : 1;
     const edge = c.bad ? 0xef4444 : (c.confident ? 0xe2e8f0 : 0xfacc15);
     box([c.x, c.y, tz + s / 2], [s, s, s], col, (c.confident ? 0.8 : 0.4) * fade, edge, c.yaw || 0);
@@ -1249,7 +1329,11 @@ class LiveBridge:
         return out
 
 
-def make_handler(repo_root: str, default_usd: str | None = None, live: LiveBridge | None = None):
+def make_handler(repo_root: str, default_usd: str | None = None, live: LiveBridge | None = None, sim: bool = False):
+    page = HTML
+    if sim:                                    # que nadie confunda la simulación con el robot real
+        page = (HTML.replace('Robot real ·', 'Robot simulado (Genesis) ·').replace('el robot REAL', 'el robot SIMULADO (Genesis)')
+                .replace('con el robot real', 'con el robot simulado'))
     from lite6_handeye import assembly_sim
 
     class Handler(BaseHTTPRequestHandler):
@@ -1291,7 +1375,7 @@ def make_handler(repo_root: str, default_usd: str | None = None, live: LiveBridg
         def do_GET(self):
             u = urlparse(self.path)
             if u.path == '/':
-                return self._send(200, HTML.encode('utf-8'), 'text/html; charset=utf-8')
+                return self._send(200, page.encode('utf-8'), 'text/html; charset=utf-8')
             if u.path == '/api/list':
                 items = discover_usds(repo_root)
                 if default_usd and not any(it['path'] == os.path.abspath(default_usd) for it in items):
@@ -1316,7 +1400,7 @@ def make_handler(repo_root: str, default_usd: str | None = None, live: LiveBridg
             if u.path.startswith('/api/scan/'):
                 name = os.path.basename(u.path)
                 fp = os.path.join(SCAN_DIR, name)
-                if not (name.startswith('vista_') and name.endswith('.jpg') and os.path.isfile(fp)):
+                if not (name.startswith(('vista_', 'cubo_')) and name.endswith('.jpg') and os.path.isfile(fp)):
                     return self._send(404, b'no existe', 'text/plain')
                 with open(fp, 'rb') as f:
                     return self._send(200, f.read(), 'image/jpeg')
@@ -1348,6 +1432,7 @@ def main():
     ap.add_argument('--port', type=int, default=8085, help='Puerto HTTP (defecto 8085)')
     ap.add_argument('--live', action='store_true',
                     help='Gemelo digital: sincroniza con el robot real vía ROS 2 (joint_states + ejecutor)')
+    ap.add_argument('--sim', action='store_true', help='El robot de --live es una simulación: lo dice en la página')
     ap.add_argument('--js-topic', default='/ufactory/joint_states')
     ap.add_argument('--twin-topic', default='/assembly_executor/twin')
     ap.add_argument('--data-dir', default='/home/ubuntu/.ros/lite6_handeye/',
@@ -1357,7 +1442,7 @@ def main():
     live = LiveBridge(args.js_topic, args.twin_topic, ap_data) if args.live else None
 
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
-    srv = ThreadingHTTPServer((args.host, args.port), make_handler(repo_root, args.usd, live))
+    srv = ThreadingHTTPServer((args.host, args.port), make_handler(repo_root, args.usd, live, args.sim))
     print(f'Simulador 3D de ensamble listo en: http://{args.host}:{args.port}' + (' (gemelo digital EN VIVO)' if live else ''))
     import signal
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))

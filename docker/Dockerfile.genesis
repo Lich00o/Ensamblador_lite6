@@ -1,0 +1,27 @@
+# Backend de simulación Genesis World (GPU NVIDIA) sobre la imagen del proyecto: agrega PyTorch CUDA y
+# genesis-world a lite6_zed:jazzy (ROS 2 Jazzy + xarm_ros2 + MoveIt 2 + Gazebo + lite6_handeye).
+# Build (desde la raíz del repo; la imagen base tiene que existir antes):
+#   docker compose -f docker/compose.yaml build sim
+#   docker compose -f docker/compose.yaml build sim-genesis
+ARG BASE_IMAGE=lite6_zed:jazzy
+FROM ${BASE_IMAGE}
+
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libgl1 libegl1 libglu1-mesa libxkbcommon-x11-0 vulkan-tools \
+    && rm -rf /var/lib/apt/lists/*
+
+# Capa aparte: ~7 GB que solo cambian si cambia la versión de torch
+RUN pip3 install --no-cache-dir --break-system-packages \
+        torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu128
+
+# --ignore-installed: numpy, scipy... vienen de paquetes Debian sin RECORD y pip no puede desinstalarlos.
+# Quedan en /usr/local (tienen prioridad); los de Debian no se tocan.
+# opencv-python < 5: genesis-world instala la última, y OpenCV 5 quitó HOGDescriptor (lo usa person_tracker).
+RUN pip3 install --no-cache-dir --break-system-packages --ignore-installed \
+        numpy scipy matplotlib colorama pycparser cffi \
+    && pip3 install --no-cache-dir --break-system-packages genesis-world==1.7.0 'opencv-python<5'
+
+USER ubuntu
+# El volumen de caché se monta aquí: creado antes para que sea del usuario y no de root
+RUN mkdir -p /home/ubuntu/.cache

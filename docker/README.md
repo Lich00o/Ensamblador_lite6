@@ -27,6 +27,8 @@ docker compose -f docker/compose.yaml run --rm sim           # GPU integrada AMD
 docker compose -f docker/compose.yaml run --rm sim-nvidia    # RTX 3050 (PRIME offload)
 ```
 
+Simulador alternativo con Genesis World (`sim-genesis`, solo NVIDIA): [docs/SIM_GENESIS.md](../docs/SIM_GENESIS.md).
+
 Para abrir otra terminal en el mismo contenedor:
 
 ```bash

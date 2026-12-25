@@ -1,0 +1,30 @@
+# ZED 2i (2026-12-25 16:56:43). No editar a mano: python3 -m lite6_handeye.zed_camera
+# supuesto: true = valor ideal que se ignora al leer; hay que reemplazarlo con la cámara real
+intrinsecos:
+  supuesto: true
+  origen: ideal
+  width: 1920
+  height: 1080
+  fx: 1060.1
+  fy: 1060.1
+  cx: 959.5
+  cy: 539.5
+  d:
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+montaje:
+  supuesto: true
+  origen: CAD del soporte
+  eef_to_optical:
+    translation:
+      x: 0.06
+      y: -0.07
+      z: 0.04
+    rotation:
+      x: 0.0
+      y: 0.0
+      z: 1.0
+      w: 6.123233995736766e-17
