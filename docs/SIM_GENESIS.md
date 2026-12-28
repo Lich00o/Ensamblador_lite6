@@ -140,10 +140,12 @@ programas ocupando unos 4 GB:
 | 128 | 160 × 90 | 3936 | 6.5 GB |
 | 384 | 128 × 72 | 7918 | 7.2 GB |
 
-### Parámetros de la ZED 2i: supuestos hasta montar la cámara
+### Parámetros de la ZED 2i: intrínsecos y montaje
 
-`docker/data/zed2i_camera.yaml` guarda la óptica y el montaje de la cámara. Hoy son **supuestos ideales**: centro óptico
-en el centro de la imagen, sin distorsión y montaje igual al CAD. Los usan el entrenamiento, el visor y el ajuste fino.
+`docker/data/zed2i_camera.yaml` guarda la óptica y el montaje de la cámara. Desde el 2026-12-28 tiene los **intrínsecos
+de fábrica de la cámara real** (lente izquierda rectificada, 1920 × 1080: `fx` = `fy` = 1060.06, `cx` = 961.14,
+`cy` = 537.60, sin distorsión) y el montaje medido, que todavía tiene error
+([`ZED_CALIBRACION_REAL.md`](ZED_CALIBRACION_REAL.md)). Si falta el archivo se usan valores ideales. Los usan el entrenamiento, el visor y el ajuste fino.
 
 ```bash
 docker/start_train_zed_sim.sh camera                                      # qué se está usando

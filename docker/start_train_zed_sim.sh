@@ -15,7 +15,7 @@ NAME=lite6_train_zed
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT=${OUT:-$ROOT/docker/data_train_zed_sin_marcos}
 DATA="$ROOT/docker/data"
-# parámetros de la ZED (supuestos ideales hasta tener la cámara): lite6_handeye.zed_camera
+# parámetros de la ZED (reales en docker/data/zed2i_camera.yaml; ideales si falta): lite6_handeye.zed_camera
 CAM=(); [ -f "$DATA/zed2i_camera.yaml" ] && CAM=(-v "$DATA/zed2i_camera.yaml:/home/ubuntu/.ros/lite6_handeye/zed2i_camera.yaml:ro")
 case ${1:-status} in
   camera) shift

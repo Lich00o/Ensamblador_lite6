@@ -23,7 +23,8 @@ Pendiente: resolver la calibración hand-eye en el robot real, medir el error al
 
 El barrido mira la mesa desde 0.435 m como máximo: la ZED 2i sí puede medir profundidad a esa distancia.
 A cambio, en 720p cada pieza se ve con 45 % menos píxeles por lado que con la Orbbec (`fx` 534 contra 967 px). En
-**HD1080** (`fx` 1069 px) la escala queda a la par: es el modo que usa `docker/zed2i/params.yaml`.
+**HD1080** (`fx` 1060 px) la escala queda a la par: es el modo que usa `docker/zed2i/params.yaml`. Los intrínsecos
+reales de la lente izquierda están en `docker/data/zed2i_camera.yaml`.
 
 ## 1. Comprobar la cámara
 
