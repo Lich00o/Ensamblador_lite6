@@ -1437,9 +1437,11 @@ def main():
     ap.add_argument('--twin-topic', default='/assembly_executor/twin')
     ap.add_argument('--data-dir', default='/home/ubuntu/.ros/lite6_handeye/',
                     help='Carpeta con lite6_zed_calib.yaml (cubos en vivo desde la cámara)')
+    ap.add_argument('--image-topic', default='/camera/color/image_raw')
+    ap.add_argument('--info-topic', default='/camera/color/camera_info')
     args = ap.parse_args()
     ap_data = args.data_dir
-    live = LiveBridge(args.js_topic, args.twin_topic, ap_data) if args.live else None
+    live = LiveBridge(args.js_topic, args.twin_topic, ap_data, args.image_topic, args.info_topic) if args.live else None
 
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
     srv = ThreadingHTTPServer((args.host, args.port), make_handler(repo_root, args.usd, live, args.sim))

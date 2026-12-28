@@ -7,6 +7,7 @@
       grab_frame_rate: 15
       self_calib: false             # intrínsecos fijos de fábrica: la calibración hand-eye depende de ellos
     video:
+      publish_left_right: true      # lente izquierda y derecha por separado (calib_estereo.py); solo si alguien se suscribe
       enable_24bit_output: true     # bgr8 en vez de bgra8: 25 % menos datos
     depth:
       depth_mode: 'NEURAL_LIGHT'

@@ -1,0 +1,14 @@
+# lite6_traj_controller para el armado (app_zed_real.sh). Lo de jtc_streaming.yaml más un tope de atraso: si el brazo
+# queda a más de esto de la referencia (rad), el controlador corta el movimiento y se queda quieto, en vez de alcanzarla
+# de golpe. Visto 2026-12-28: la lectura del robot se trabó 216 ms, J1 quedó 4 grados atrás y volvió a 44 grados/s.
+# Con joint_vel 0.3 el atraso normal llegaba a 1.6 grados (J6); con 0.15 debería ser cerca de la mitad.
+lite6_traj_controller:
+  ros__parameters:
+    interpolate_from_desired_state: true
+    constraints:
+      joint1: {trajectory: 0.03}
+      joint2: {trajectory: 0.03}
+      joint3: {trajectory: 0.03}
+      joint4: {trajectory: 0.03}
+      joint5: {trajectory: 0.03}
+      joint6: {trajectory: 0.03}

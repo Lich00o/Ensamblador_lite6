@@ -1,0 +1,9 @@
+# Red entrenada en Genesis, en modo sombra (docker/start_politica_sombra.sh): la imagen del proyecto + PyTorch.
+# Solo CPU: la red es pequeña y así no carga la GPU, que usa el driver de la ZED.
+#   docker build -t lite6_politica:jazzy - < docker/Dockerfile.politica
+FROM lite6_zed:jazzy
+USER root
+RUN pip3 install --no-cache-dir --break-system-packages torch==2.11.0 --index-url https://download.pytorch.org/whl/cpu \
+    && pip3 install --no-cache-dir --break-system-packages xarm-python-sdk
+RUN pip3 install --no-cache-dir --break-system-packages trimesh==5.2.6
+USER ubuntu

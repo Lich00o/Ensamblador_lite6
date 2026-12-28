@@ -163,6 +163,17 @@ Cambiar los intrínsecos no obliga a reentrenar: `zed_camera.to_ideal` lleva la 
 se entrenó la red. El nodo de ROS que use la red tiene que llamarla. `sim_genesis.launch.py` y `sim_gazebo.launch.py`
 todavía no leen este archivo (usan `sim_camera.ZED_2I` y `ZED_X_PRIOR`).
 
+### Probar la red con la cámara real, sin mover el robot
+
+`docker/start_politica_sombra.sh` lee la ZED y las articulaciones, y compara dónde ve la red cada cubo con lo que mide
+`cube_depth`. No publica nada ni manda órdenes. Con el brazo quieto, ventosa vertical y un cubo verde, uno rojo y uno
+amarillo a la vista. La imagen se construye con `docker build -t lite6_politica:jazzy - < docker/Dockerfile.politica`.
+
+**No llevar el robot real a las poses del entrenamiento.** Parten con J6 entre -20° y 20°, y ahí la caja de la ZED
+(modelo conservador) entra 15-16 mm en `link4` en 80 de 80 poses reproducidas con el montaje medido. Con J6 a 90° la
+holgura mediana es de 17 mm, pero la red no entrenó ahí: solo vale su parte de visión. Para mover el robot hay que
+reentrenar con J6 cerca de 90° y una holgura mínima.
+
 ## App web de armado sobre Genesis
 
 `docker/start_app_genesis.sh` abre la simulación (ZED 2i, lámpara, 8 cubos) y la app en http://127.0.0.1:8099;

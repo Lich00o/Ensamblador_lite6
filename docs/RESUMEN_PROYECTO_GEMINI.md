@@ -1,27 +1,32 @@
 # Documentación Integral del Proyecto: Ensamblador Lite 6 (`lite6_zed`)
 
-> Documento autocontenido para revisión técnica y arquitectónica en Gemini.  
-> **Repositorio:** `git@github.com:Lich00o/Ensamblador_lite6.git` (rama `main`, último commit `a38a8f8`).  
-> **Fecha de relevamiento:** 2026-12-01.
+> Documento autocontenido para revisión técnica y arquitectónica.  
+> **Repositorio:** `git@github.com:Lich00o/Ensamblador_lite6.git` (rama `main`, último commit `041fc5b`).  
+> **Fecha de relevamiento:** 2026-12-26 (actualizado desde `a38a8f8` del 2026-12-01).
 
 ---
 
 ## 1. Resumen Ejecutivo y Objetivo
 
-**Ensamblador Lite 6** es un sistema robótico basado en ROS 2 Jazzy donde un brazo **UFactory Lite 6** con una cámara RGB-D (**Orbbec Astra Pro Plus**) y una ventosa (**Vacuum Gripper Lite**) montadas en la muñeca debe:
+**Ensamblador Lite 6** es un sistema robótico basado en ROS 2 Jazzy donde un brazo **UFactory Lite 6** con una cámara RGB-D y una ventosa (**Vacuum Gripper Lite**) montadas en la muñeca debe:
 
 1. **Orientarse hacia una persona** que le muestra una pieza y **reconocerla**.
-2. Tomar la pieza desde una **zona de entrega** en la mesa de trabajo (no directamente de la mano, por seguridad y robustez).
-3. **Montar o apilar las piezas** en la mesa siguiendo un **ensamble CAD en formato `.STEP`** (orden de montaje, cara de agarre y pose destino).
+2. Tomar la pieza desde la mesa de trabajo (no directamente de la mano, por seguridad y robustez).
+3. **Montar o apilar las piezas** en la mesa siguiendo un **ensamble CAD en formato `.STEP` / `.FCStd` → OpenUSD** (orden de montaje, cara de agarre y pose destino).
 
-### Estado actual del proyecto
-- **Base validada en el robot real (Etapa 0 completada):**
-  - Calibración intrínseca RGB y calibración Hand-Eye (Eye-in-Hand) automática con tablero ChArUco (`1.93 mm` / `0.29°` RMS en robot real; `0.016 mm` / `0.006°` en Gazebo).
-  - Seguimiento fluido de personas en tiempo real con detección **YOLO26n-pose**, **ByteTrack** con compensación de movimiento de cámara (CMC), re-identificación **OSNet-AIN**, **Kalman 3D**, **IK 6-DOF**, suavizador **Ruckig** y **app web FastAPI**.
-  - Soporte mecánico paramétrico v3 impreso y montado (`cad/adaptador_orbbec/`), con carga del TCP configurada en el controlador del robot.
-  - Puente de cámara por red **MJPEG/TCP desde una Raspberry Pi** (reemplazando `usbip` sobre WiFi).
-- **En curso / pendiente (Etapas 1–6):**
-  - Pick & place real con la ventosa, mesa de trabajo calibrada (`workbench`), estimación de pose de piezas sobre la mesa, flujo "Muéstrale y enséñale" y generador de plan de montaje desde `.STEP`.
+### Estado actual por cámara (2026-12-26)
+Los resultados de una cámara no se transfieren a la otra: cada una requiere su propia calibración hand-eye y soporte.
+
+| Verificación | Orbbec Astra Pro Plus | Stereolabs ZED 2i (2.1 mm) |
+|---|---|---|
+| Soporte CAD montado y driver ROS 2 | ✅ `cad/adaptador_orbbec/` + `orbbec_uvc` | ✅ `cad/adaptador_zed2i/` + `lite6_zed2i` |
+| Hand-eye en simulación (Gazebo) | ✅ `0.016 mm` / `0.006°` | ✅ 355 corridas simuladas |
+| Hand-eye en el robot real | ✅ `1.93 mm` (11/16) / `2.42 mm` (12/02, 23 poses) | ❌ Aún no resuelta |
+| Exactitud cámara → ventosa / Pick & place | ✅ `≤ 0.35 mm` con `xy_correction.yaml`, pick OK | ❌ Todavía hay error |
+| Seguimiento de personas (YOLO + ReID + Ruckig) | ✅ Fluido (`1.5 rad/s`, zona muerta `2°/0.5°`) | ⏳ Sin validar |
+| Entrega a persona (`handover`) | ✅ 6/6 entregas completas sin error | ⏳ Sin validar |
+| Ensamble desde STEP/USD (pirámide 3 cubos) | ✅ 3/3 colocados en robot real | ⏳ Sin validar |
+| Gemelo digital web 3D + Space público | ✅ `assembly_sim_web` (:8085) + `hf_space/` | 🟡 Modelo 3D y STL incluidos |
 
 ---
 
@@ -29,191 +34,146 @@
 
 | Componente | Especificación / Detalle |
 |---|---|
-| **Robot** | UFactory Lite 6, IP `192.168.1.153`, firmware `v2.8.2`, alcance útil ~440 mm, carga nominal **600 g**. Operado en **modo servo (`mode 1`)** vía `ros2_control` (`set_servo_angle_j` a **150 Hz**). |
-| **Cámara** | Orbbec Astra Pro Plus (RGB 1280×720 MJPEG UVC a 30 fps; profundidad 640×480 con rango mínimo **0.6 m**). El paquete también soporta presets para **Stereolabs ZED** y cámara simulada en **Gazebo**. |
-| **Efector** | Vacuum Gripper Lite (UFactory), 250 g. |
-| **Adaptador CAD (v3)** | Cuna + tapa impresas en PLA/PETG (diseño paramétrico en FreeCAD `cad/adaptador_orbbec/generar_soporte.py`). Disco sándwich de 10 mm (ventosa apoya en `z = 10 mm`), hueco de cable `33 × 17 mm`, cámara a `y = -70 mm`, lente RGB en `x = +12.5 mm`. |
-| **Masa total herramienta** | **0.658 kg** (cámara 310 g + ventosa 250 g + cuna 73 g + tapa 11 g + tornillos/insertos 14 g). **Supera la carga nominal de 600 g.** Centro de gravedad en `(0, -40, 28) mm` respecto de `link_eef`, guardado en el controlador con `set_tcp_load(0.658, [0, -40, 28])` + `save_conf()`. |
-| **PC de cómputo (Host)** | Linux Arch/Omarchy con GPU **NVIDIA RTX 3050 (4 GB VRAM)**. Corre Docker con `runtime: nvidia` y ONNX Runtime CUDA. |
-| **Raspberry Pi** | `Interface-robot` (`192.168.50.1`). Conecta la Orbbec por USB local y sirve el stream RGB MJPEG por TCP en `:8090` (`docker/pi_cam_server.sh`). |
+| **Robot** | UFactory Lite 6, IP `192.168.1.153`, firmware `v2.8.2`, alcance útil ~440 mm (radio `0.10–0.425 m` con ventosa vertical), carga nominal **600 g**. Operado en **modo servo (`mode 1`)** vía `ros2_control` (`set_servo_angle_j` a **150 Hz**). |
+| **Cámara validada (Orbbec)** | Orbbec Astra Pro Plus: RGB 1280×720 MJPEG UVC a 30 fps (`fx ≈ 967 px`, HFOV 66.1°); profundidad 640×480 con rango mínimo **0.6 m** (310 g). |
+| **Cámara en integración (ZED 2i)** | Stereolabs ZED 2i lente 2.1 mm: HD1080 (`fx ≈ 1069 px`, HFOV ~100°), profundidad mínima **0.3 m**, peso **230 g** (80 g menos que la Orbbec). |
+| **Efector** | Vacuum Gripper Lite (UFactory), 250 g. Punta (TCP) a **71 mm** de `link_eef` sobre el disco sándwich de 10 mm. |
+| **Adaptadores CAD** | Orbbec v3 (`cad/adaptador_orbbec/generar_soporte.py`): masa total **0.658 kg** (supera los 600 g nominales), CoG `(0, -40, 28) mm` guardado con `set_tcp_load` + `save_conf()`. ZED 2i (`cad/adaptador_zed2i/generar_soporte.py`): montado actualmente en el robot junto a la ventosa. |
+| **Mesa de trabajo real** | 80 × 80 cm con el Lite 6 al centro sobre placa metálica de 5 mm (`z = 0` en `link_base`). Zonas medidas el 2026-12-02: recogida `(270, 237.5) mm`, armado `(265, -230) mm`, ChArUco 5×7 fijo en `(296, -4) mm`. |
+| **PC de cómputo (`lab4-0`)** | Linux con GPU **NVIDIA RTX 3050 (4 GB VRAM)**. Corre Docker con `runtime: nvidia` y ONNX Runtime CUDA. |
 
 ---
 
-## 3. Arquitectura de Software y Flujo de Datos
+## 3. Arquitectura de Software y Entorno Docker
 
-Todo el stack ROS 2 corre en **un único contenedor persistente (`lite6_gpu`)** basado en Ubuntu 24.04 + ROS 2 Jazzy (`lite6_zed:jazzy`) con `network_mode: host`, `ipc: host`, `ROS_DOMAIN_ID=42` y `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`. Dividir los nodos entre varios contenedores provoca pérdida de imágenes y `camera_info` en DDS.
+Todo el stack principal de ROS 2 corre en el contenedor persistente **`lite6_gpu`** (Ubuntu 24.04 + ROS 2 Jazzy, `network_mode: host`, `ipc: host`, `ROS_DOMAIN_ID=42` para robot real y `43` para simulación). En `lab4-0` la cámara Orbbec se captura directamente por V4L2 (`/dev/video0`) dentro del contenedor (reemplazando el puente por archivo/Raspberry Pi para menor latencia). Para la **ZED 2i** corre un contenedor hermano **`lite6_zed2i`** (ZED SDK 5.6.1 + `zed-ros2-wrapper` v5.6.1, uid 1000 obligatorio para compatibilidad con Fast DDS).
 
 ```text
-RASPBERRY PI (192.168.50.1)               HOST (Arch)                         CONTENEDOR lite6_gpu (Ubuntu 24.04, ROS 2 Jazzy, RTX 3050)
-───────────────────────────               ────────────────────────────        ────────────────────────────────────────────────────────────
-Orbbec /dev/video0 (USB local)            docker/camera_bridge.sh             orbbec_uvc ──► /camera/color/image_raw (+ camera_info)
-  │ pi_cam_server.sh (ffmpeg)               │ pull HTTP MJPEG (o v4l2 local)    │            (stamp = hora de escritura del JPEG)
-  ▼                                         ▼                                   ▼
-http://192.168.50.1:8090  ═══ TCP ═══►  docker/data/.live_cam.jpg ══ vol ══►  person_tracker ───────────────► /lite6_traj_controller/
-                                        (= ~/.ros/lite6_handeye/)               │  ▲   │ YOLO26n-pose (CUDA)    joint_trajectory (50 Hz)
-                                                                                │  │   │ ByteTrack + CMC + ReID       │
-Navegador ◄── http://127.0.0.1:8080 ──── webapp/server.py (FastAPI + WS) ◄──────┤  │   │ Kalman 3D → 6-DOF → IK       ▼
-  (MJPEG, IDs, Más cercana, jog, STOP)                                          │  │   │ Ruckig smoother      lite6_traj_controller
-                                                                                │  │   ▼                      (ros2_control, 150 Hz)
-                                                                                │  └── /ufactory/joint_states         │ set_servo_angle_j
-                                                                                ▼      (150 Hz)                       ▼
-                                                                      /person_tracker/{tracks,target_point,    Lite 6 (192.168.1.153)
-                                                                       target_eef_pose,debug_image}            modo servo (mode 1)
+CÁMARA (USB local en lab4-0)            CONTENEDOR lite6_gpu (Ubuntu 24.04, ROS 2 Jazzy, RTX 3050)
+────────────────────────────            ──────────────────────────────────────────────────────────────────────
+Orbbec (/dev/video0) ─────────────────► orbbec_uvc ──► /camera/color/image_raw (+ camera_info, 1280×720)
+  (o ZED 2i vía lite6_zed2i)                            │
+                                                        ├──► person_tracker (YOLO26n-pose + ByteTrack + OSNet
+                                                        │    + Kalman 3D + IK + Ruckig 50 Hz) ──► webapp (:8080)
+                                                        │
+                                                        ├──► handover_node (pick + entrega con detección de
+                                                        │    empuje por par/desplazamiento + camera_roll_180)
+                                                        │
+                                                        └──► assembly_executor (STEP→USD + barrido aéreo +
+                                                             autocolisión cámara-brazo + pick & place)
+                                                                │                                  │
+                                                                ▼                                  ▼
+                                                     assembly_sim_web (:8085)            lite6_traj_controller
+                                                     (gemelo digital 3D + control)       (ros2_control, 150 Hz)
+                                                                                                   │
+                                                                                                   ▼
+                                                                                         Lite 6 (192.168.1.153)
+                                                                                         + Vacuum Gripper Lite
 ```
 
-### Entorno Docker (`docker/`)
-- `Dockerfile`: parte de `osrf/ros:jazzy-desktop-full` (incluye Gazebo Harmonic + `ros_gz`), instala `moveit`, `gz-ros2-control`, `onnxruntime-gpu[cuda,cudnn]`, `ruckig`, `fastapi`, `uvicorn` y `usd-core`.
-- Compila en `/ws` los paquetes externos de `docker/sim.repos` (`xarm_ros2` rama `jazzy`, `easy_handeye2`) + `lite6_handeye` con `--symlink-install`.
-- `install_deps.py` reemplaza a `rosdep` porque la red corporativa/local bloquea `raw.githubusercontent.com` y `github` release-assets.
-- `compose.yaml` define 3 servicios: `sim` (GPU AMD/Intel `/dev/dri`), `sim-nvidia` (RTX 3050 con PRIME offload) y `uf-sim` (simulador de firmware UFactory v2.4.0, útil solo para modo 0 / Studio; **no soporta modo servo**).
-- Volúmenes montados: `src/lite6_handeye -> /ws/src/lite6_handeye`, `boards -> /ws/boards:ro`, `docker/data -> ~/.ros/lite6_handeye`.
+### Entorno Docker y Portafolio
+- `docker/Dockerfile` y `docker/compose.yaml`: imagen `lite6_zed:jazzy` (Gazebo Harmonic, MoveIt 2, `xarm_ros2`, `easy_handeye2`, `onnxruntime-gpu`, `ruckig`, `fastapi`, `usd-core`). `docker/start_lite6.sh` levanta todo el stack en `lab4-0` con una instrucción.
+- `docker/zed2i/`: `Dockerfile`, `params.yaml` (HD1080) y `start_zed2i.sh` para `lite6_zed2i`.
+- `hf_space/`: portafolio web estático interactivo desplegado en Hugging Face Spaces (simulador 3D de cinemática 6-DOF, mesa de trabajo en 4 vistas con STL reales del Lite 6 y herramienta, visor 3D de soportes CAD).
 
 ---
 
 ## 4. Estructura del Repositorio y Módulos
 
-### 4.1 Paquete ROS 2 `src/lite6_handeye/` (`ament_python`, ~5.5k LOC)
+### 4.1 Paquete ROS 2 `src/lite6_handeye/` (`ament_python`, 38 módulos, ~11.3k LOC)
 
-| Archivo | LOC | Responsabilidad |
-|---|---:|---|
-| `lite6_handeye/charuco.py` | 255 | Definición del tablero ChArUco, compatibilidad OpenCV 4.6 y ≥ 4.7, detección y estimación de pose PnP, generación de SVG 1:1 para láser y PNG. |
-| `lite6_handeye/charuco_detector_node.py` | 107 | Nodo ROS 2: suscribe imagen + `camera_info`, publica TF `óptico → charuco_board`, `~/board_pose` y `~/debug_image` escalada (`debug_image_scale: 0.5`). |
-| `lite6_handeye/handeye_solver.py` | 162 | Solver `AX = XB` en `numpy`/`scipy`: método cerrado **Park-Martin** (Procrustes sobre rotvecs + mínimos cuadrados) + **refinamiento no lineal** conjunto de `X` y `T_base_board` (pérdida Huber) + rechazo de outliers (MAD). |
-| `lite6_handeye/pose_sampler.py` | 125 | Generación de poses de calibración (órbita sobre el tablero con acimut limitado hacia la base y `follow_azimuth`) y `observation_viewpoints()` para vistas oblicuas respetando distancia mínima (≥ 0.62 m para Astra). |
-| `lite6_handeye/auto_calibrator_node.py` | 511 | Nodo ROS 2 que añade la mesa al `PlanningScene` de MoveIt 2, recorre 15–25 poses con IK sembrada (mínimo giro de muñeca, `wrist_window_deg`), promedia 10 muestras/pose tras `settle_time`, resuelve `AX = XB` y exporta YAML + muestras. |
-| `lite6_handeye/person_tracker.py` | 542 | Lógica pura: `PersonDetector` (YOLO26/v8 ONNX, HOG, humanoide), `TargetKalman` (velocidad constante 3D con gating Mahalanobis), `compute_tracking_pose_6dof`, cinemática directa exacta `lite6_fk` e IK numérica 6-DOF Levenberg-Marquardt `lite6_ik_6dof`. |
-| `lite6_handeye/byte_tracker.py` | 325 | Tracker multi-persona estilo ByteTrack (asociación en dos etapas alto/bajo puntaje), compensación de movimiento de cámara (CMC vía homografía `K R K⁻¹`) y re-identificación por galería (120 s) usando embeddings OSNet-AIN (o fallback HSV). |
-| `lite6_handeye/motion_smoother.py` | 101 | `JointSmoother`: generación de trayectorias online a 50 Hz con **Ruckig** (límites de velocidad, aceleración y jerk, actualizables en caliente) + fallback de 2.º orden. |
-| `lite6_handeye/person_tracker_node.py` | 701 | Nodo ROS 2 principal del lazo de seguimiento: historial de `/ufactory/joint_states` (150 Hz), callback de imagen en grupo mutuamente exclusivo (QoS depth 1), detección/tracking/ReID, Kalman, zona muerta, IK, Ruckig y streaming de `JointTrajectory`. |
-| `lite6_handeye/orbbec_uvc_node.py` | 167 | Nodo de cámara UVC para Orbbec: abre `/dev/video0` o sondea `~/.ros/lite6_handeye/.live_cam.jpg` (4× fps) y publica `/camera/color/image_raw` + `camera_info` usando `orbbec_intrinsics.yaml`. |
-| `lite6_handeye/presets.py` | 39 | Configuración de tópicos y frames para `zed`, `orbbec` y `sim`. |
-| `lite6_handeye/calib_io.py` | 127 | Lectura/escritura de calibraciones, muestras crudas y listas de poses articulares en YAML. |
-| `lite6_handeye/transforms.py` | 75 | Utilidades SE(3), media de transformaciones y ángulos de rotación. |
-| `lite6_handeye/image_conv.py` | 48 | Conversión `sensor_msgs/Image` ↔ `numpy` sin depender de `cv_bridge`. |
-| `lite6_handeye/sim_camera.py` | 127 | Utilidades de simulación Gazebo (modelos Astra Pro Plus / genérica y ground truth). |
-| `lite6_handeye/usd_person.py` | 1546 | Importador de avatares humanos USD para simulación en Gazebo. |
-| `lite6_handeye/cli.py` | 86 | CLIs: `generate_board`, `solve_offline`, `compare_gt`. |
-| `lite6_handeye/launch_utils.py` | 20 | Fusión de YAML + overrides para evitar bugs de precedencia en ROS 2 launch. |
+| Grupo | Archivo | LOC | Responsabilidad |
+|---|---|---:|---|
+| **Calibración** | `charuco.py` / `charuco_detector_node.py` | 365 | Detección ChArUco (OpenCV 4.6/≥4.7), PnP, generación SVG/PNG y nodo detector. |
+| | `handeye_solver.py` / `pose_sampler.py` | 287 | Solver `AX=XB` (Park-Martin + refinamiento Huber + MAD) y muestreo de poses/vistas oblicuas. |
+| | `auto_calibrator_node.py` | 542 | Recorrido automático con MoveIt (`PlanningScene` = mesa real 80×80 cm), soporte Orbbec y ZED 2i. |
+| **Seguimiento** | `person_tracker.py` / `person_tracker_node.py` | 1270 | YOLO26n-pose, Kalman 3D, FK/IK 6-DOF, `camera_roll_180`, zona muerta `2°/0.5°`, streaming a 50 Hz. |
+| | `byte_tracker.py` / `motion_smoother.py` | 426 | ByteTrack + CMC (`K R K⁻¹`) + Re-ID OSNet-AIN (120 s) + suavizador Ruckig. |
+| **Pick & Place y Handover** | `pick_place.py` / `pick_place_node.py` | 620 | Primitivas de agarre con ventosa, IK con equivalente ±360° seguro para cables en J1/J4/J6, máquina de estados. |
+| | `piece_detector.py` | 251 | Detección de cubos solo por RGB (diferencia con referencia, saturación/tono calibrado para cubos impresos sin confundir con la cinta verde, ajuste de silueta y `fit_height`). |
+| | `handover_node.py` | 460 | Pick de cubo (o tope de pila) + acercamiento a la persona más cercana + suelta al detectar contacto (par J1–J3 o desplazamiento 0.2°). |
+| | `sim_vacuum.py` / `sim_vacuum_node.py` | 210 | Simulación de `Vacuum Gripper Lite` en Gazebo replicando los servicios `xarm_api`. |
+| **Ensamble CAD → USD** | `cad_to_usd.py` / `assembly_usd.py` | 813 | Conversor `.FCStd`/`.step` → OpenUSD (`UsdPhysics`), detección de uniones por contacto (≤ 0.5 mm) en árbol sin ciclos y validación 1-a-1. |
+| | `assembly_plan.py` / `assembly_exec.py` / `assembly_view.py` | 430 | Orden de montaje por gravedad/apoyos, factibilidad con ventosa, planificación IK continua, vista explosionada. |
+| | `cube_survey.py` / `cube_watch.py` | 501 | Barrido aéreo del área útil, inventario de cubos por color/tono, confirmación de cerca y actualización en vivo del gemelo. |
+| | `self_collision.py` | 172 | Verificación geométrica de autocolisión cámara-brazo para vistas del barrido y todo traslado articular. |
+| | `assembly_executor_node.py` | 944 | Nodo ROS 2 ejecutor (`~/assemble`, `~/survey`, `~/state`), configurable para Orbbec/ZED 2i, zona desplazable y verificación de zona libre. |
+| | `assembly_sim.py` / `assembly_sim_web.py` / `twin_model.py` | 1637 | Simulador cinemático y gemelo digital web 3D (`:8085`) con modelo STL real, arrastrar zona de armado, botón *Detectar mesa* e *Iniciar/Detener armado*. |
+| | `depth_measure.py` | 62 | Medición de altura de cubos desde nube de profundidad (testeado, aún sin integrar al ejecutor). |
+| **Infraestructura y Sim** | `orbbec_uvc_node.py`, `presets.py`, `calib_io.py`, `transforms.py`, `image_conv.py`, `sim_camera.py`, `usd_person.py`, `cli.py`, `launch_utils.py` | 2289 | Driver UVC Orbbec, presets `orbbec`/`zed`/`sim`, E/S YAML, simulación Gazebo con cámara real/ZED 2i y avatar humano USD. |
 
 **Launch files (`src/lite6_handeye/launch/`):**
-- `bringup.launch.py`: robot (real o fake) + MoveIt 2 + cámara (`orbbec`/`zed`/`none`) + `charuco_detector` (opcional) + TF calibrado.
-- `auto_calibrate.launch.py`, `easy_handeye2.launch.py`, `publish_calibration.launch.py`, `person_tracker.launch.py`, `sim_gazebo.launch.py`.
+- `bringup.launch.py`, `auto_calibrate.launch.py`, `easy_handeye2.launch.py`, `publish_calibration.launch.py`, `person_tracker.launch.py`, `sim_gazebo.launch.py`.
 
 **Tests (`src/lite6_handeye/test/`):**
-- 30 pruebas unitarias en `pytest` (`test_core.py` y `test_io_cli.py`) cubriendo solver AX=XB, ChArUco, SVG, viewpoints, detector, FK/IK, Kalman, Ruckig, ByteTrack + CMC + ReID, E/S YAML y `compare_gt`.
+- **72 pruebas unitarias** en `pytest` repartidas en 7 archivos (`test_core.py`, `test_cube_survey.py`, `test_assembly_cad.py`, `test_io_cli.py`, `test_cube_watch.py`, `test_depth_measure.py`, `test_self_collision.py`).
 
-### 4.2 Scripts de operación, diagnóstico y app web (`docker/data/sim_scripts/`)
-- **Operación real:**
-  - `run_real_bringup.sh`: reconstruye symlink, limpia procesos previos, lanza `bringup.launch.py` en `setsid`, ejecuta `jtc_streaming.sh` y verifica tópicos.
-  - `jtc_streaming.sh`: recarga `lite6_traj_controller` con `docker/data/jtc_streaming.yaml` (`interpolate_from_desired_state: true`).
-  - `pt_real.sh`: lanza `webapp/server.py` + `person_tracker`, empaquetando overrides `-p` en `/tmp/pt_overrides.yaml` como segundo `--params-file` (workaround de precedencia de ROS 2).
-  - `pose_guardado.py`: lleva el Lite 6 (sin herramientas) a `[180°, 0, 0, 0, 0, 0]` para guardarlo en su caja de fábrica sin sobrescribir `save_conf()`.
-- **App web (`webapp/server.py` + `webapp/index.html`):**
-  - FastAPI + Uvicorn en `127.0.0.1:8080` (sin autenticación).
-  - Video MJPEG (`/stream.mjpg?src=debug|raw`) y WebSocket (`/ws` a 10 Hz).
-  - Controles: elegir persona por clic o ID, interruptor **"Más cercana"** (`auto_select_target`), activar/pausar seguimiento, volver a pose de vigilancia, **Robot listo** (mode 1 / state 0 + reactivar controlador), **STOP** (state 4), velocidad y **Jog** manual (con keepalive).
-- **Calibración y afinado:**
-  - `calib_intrinsics.py`, `analyze_calib.py`, `resolve_calib.py`.
-  - `rec_tracking.py` + `analyze_tracking.py` (métricas de ruido, retardo, apuntado, seguimiento, inversiones y vibración).
-  - **Fase A (offline sin robot):** `tuning_record_host.sh` + `tuning_replay.py` (barrido de parámetros de percepción y Kalman sobre grabaciones).
-  - **Fase B (en robot real):** `tuning_live_host.sh --ab` (comparación A/B porque la variabilidad entre corridas es ~±40%).
-  - `reid_live_test.py`, `check_watch_pose.py`, `observable_map.py`, `reach_height.py`.
+### 4.2 Scripts de operación y diagnóstico (`docker/data/sim_scripts/`)
+- **Operación real:** `run_real_bringup.sh`, `jtc_streaming.sh`, `pt_real.sh`, `handover_real.sh`, `handover_loop.sh`, `handover_stop.sh`, `pose_guardado.py`, `webapp/` (FastAPI en `:8080`).
+- **Calibración y validación física:** `calib_intrinsics.py`, `touch_test.py`, `aruco_go.py`, `zone_learn.py`, `real_pick_test.py`, `handover_test.py`, `height_test.py`, `stack_pick_test.py`, `depth_range_test.py`.
+- **ZED 2i:** `zed_probe.py`, `zed_calib_night.py`, `zed_compare.py`, `zed_pick_test.py`, `zed_torre.py`, `zed_torre_medir.py`, `desarmar_torre.py`, `medir_torre_3d.py`, `medir_torre_rgb.py`, `ir_vista.py`.
+- **Afinado del tracker:** `deadband_ab.sh`, `measure_deadband.py`, `tuning_record_host.sh`, `tuning_replay.py`, `tuning_live_host.sh`.
 
 ---
 
-## 5. Subsistema 1: Calibración Intrínseca y Hand-Eye
+## 5. Subsistemas Validados en Robot Real (Orbbec Astra Pro Plus)
 
-### 5.1 Intrínsecos RGB (`docker/data/orbbec_intrinsics.yaml`)
-- Calibrados el 2026-11-16 con 20 vistas a 35–57 cm (grilla 3×3):
-  - `1280 × 720`, `fx = 967.75`, `fy = 966.37`, `cx = 632.44`, `cy = 364.57`
-  - Distorsión `plumb_bob`: `k1 = 0.1142`, `k2 = -0.1976` (tangencial y `k3 = 0`)
-  - **RMS de reproyección:** `0.547 px`
+### 5.1 Calibración Intrínseca y Hand-Eye
+- **Intrínsecos RGB (`docker/data/orbbec_intrinsics.yaml`):** 1280×720, `fx = 967.75`, `fy = 966.37`, `cx = 632.44`, `cy = 364.57`, RMS `0.547 px`.
+- **Hand-Eye (`docker/data/lite6_zed_calib.yaml`, 2026-12-02):** 23/25 poses, `t = (13.15, -72.65, 41.11) mm`, `trans_rms = 2.42 mm`, `rot_rms = 0.48°` (la corrida previa del 16/11 había dado `1.93 mm` antes de que la cámara se desplazara ligeramente en el soporte).
+- **Exactitud cámara → ventosa (`touch_test.py`):** `1.5–3.3 mm` sin corrección; **`≤ 0.35 mm`** aplicando `docker/data/xy_correction.yaml` (corrección afín en 4 puntos dentro de `x ∈ [255, 347] mm`, `y ∈ [-71, 80] mm`).
 
-### 5.2 Hand-Eye Eye-in-Hand (`docker/data/lite6_zed_calib.yaml`)
-- **Convención TF crítica:** El calibrador resuelve `X = link_eef → optical_frame`, pero publica `link_eef → camera_root_frame` (`X · (raíz → óptico)⁻¹`) para evitar conflicto de doble padre con el árbol TF del driver.
-- **Resultado actual en robot real** (11 muestras, resuelto con K nominal HFOV 66.1°):
-  - `eef_to_optical`: `t = (11.32, -69.19, 38.06) mm`, `yaw ≈ 180°` (consistente con el CAD `(12.5, -70, 42) mm`; los ~4 mm en Z corresponden al centro óptico detrás del vidrio).
-  - **Métricas:** `trans_rms = 1.93 mm` (máx `3.38 mm`), `rot_rms = 0.29°` (máx `0.63°`).
-- **Pendiente para tareas de precisión (pick & place):** repetir la calibración usando los intrínsecos recién calibrados, partiendo de J4/J6 ≈ 0 con `n_poses: 25`, `roll_max_deg: 45°`, `wrist_window_deg: 170°` para mejorar la diversidad de ejes de rotación (la corrida anterior tenía autovalores `0.05 / 0.13 / 0.82`).
+### 5.2 Seguimiento de Personas 6-DOF
+- Pipeline a ~23–30 Hz (YOLO26n-pose + ByteTrack/CMC + OSNet-AIN + Kalman 3D + IK 6-DOF + Ruckig a 50 Hz) con `interpolate_from_desired_state: true` en `lite6_traj_controller` (vibración TCP `1.56 mm`).
+- **Mejoras de diciembre:** zona muerta reducida de `5°/2°` a **`2°/0.5°`** (`measure_deadband.py`, `deadband_ab.sh`), velocidad articular subida de `0.5` a **`1.5 rad/s`** y `1.5 rad/s²`, captura V4L2 directa y suscripciones `reliable`.
 
----
+### 5.3 Pick & Place con Ventosa y Entrega a Persona (`handover`)
+- **Ventosa real:** activada por `/ufactory/set_vacuum_gripper` con **`sync=False` y `wait=False`**. Consultar el sensor de vacío (`get_vacuum_gripper` / `wait=True`) dispara `C19 End Module Communication Error` en el bus de la herramienta, por lo que se opera con `verify_grasp: none`.
+- **Detección RGB de cubos:** filtro por saturación/tono calibrado para los cubos impresos (rojo, verde claro, amarillo; sin confundirse con la cinta verde de la mesa) y ajuste de silueta 2D/3D (incluyendo estimación de altura en pilas con `fit_height`).
+- **Entrega (`handover_node.py`):** **6/6 entregas completas** (45–57 s cada una). Resolvió la colisión del conector de la ventosa al mirar hacia arriba usando `camera_roll_180` (cámara virtual rotada 180° en J6) y suelta segura al detectar empuje de la persona (`Δpar J1–J3 > 1.5 N·m` o desplazamiento `> 0.2°`).
 
-## 6. Subsistema 2: Seguimiento de Personas 6-DOF
-
-### 6.1 Pipeline por cuadro (~23–30 Hz)
-1. **Pose sincronizada de la cámara:** interpola `/ufactory/joint_states` (150 Hz) a `stamp - image_latency_s` (`0.03 s`) y aplica `lite6_fk` + `T_eef_optical`. (Usar `/joint_states` a 10 Hz introducía hasta 100 ms de atraso y oscilaciones).
-2. **Detección:** `yolo26n-pose.onnx` (ONNX Runtime CUDA, 17 keypoints COCO), filtrado a `max_people: 3`. Se apunta a la cabeza (keypoints faciales).
-3. **Tracking + Re-ID:** ByteTrack con compensación de rotación de cámara (`K R K⁻¹`) + embeddings `osnet_ain_x1_0_msmt17.onnx` ejecutados cada `reid_every: 3` cuadros solo en detecciones de alta confianza. Galería de 120 s con `reid_thresh: 0.8`.
-4. **Selección de objetivo:** manual por ID/clic en la app web, o automático con el interruptor "Más cercana" (`auto_select_target`, histéresis `auto_switch_ratio: 1.3`).
-5. **Estimación 3D + Kalman:** rayo del píxel + profundidad aproximada por altura de bbox; `TargetKalman` (CV 3D) en `link_base` con baja confianza en profundidad (`kf_meas_depth_std: 0.6 m`, `kf_meas_lat_std: 0.05 m`, `kf_accel_std: 0.1 m/s²`, gating `3.5σ`).
-6. **Generación de pose y zona muerta:** `cam_radius_gain = 0`, `cam_z_gain = 0` (la cámara **solo gira**, no se traslada con la profundidad ruidosa). Histéresis angular: quieta bajo `deadband_enter_deg: 5°`, recentra hasta `deadband_exit_deg: 2°`.
-7. **IK 6-DOF:** `lite6_ik_6dof` sembrada en el último comando; rechaza cambios de rama de muñeca (`max_wrist_jump_deg: 25°` en J4/J6) y reintenta desde pose de vigilancia girada en J1.
-8. **Suavizado y streaming:** `JointSmoother` (Ruckig) a **50 Hz** (`max_vel: 0.5 rad/s`, `max_acc: 0.8 rad/s²`, `max_jerk: 8.0 rad/s³`). Publica tramos cortos en `/lite6_traj_controller/joint_trajectory` con `stream_lookahead_s: 0.10 s`.
-
-### 6.2 Hallazgo crítico de control resuelto
-- `lite6_traj_controller` trae por defecto `interpolate_from_desired_state: false`. En streaming a 50 Hz, eso hacía que cada tramo arrancara desde la posición real atrasada (~600 ms), disparando velocidades de recuperación de hasta 3.4× en J1 y vibración de ~14 Hz en J4/J6.
-- Recargar el controlador con `interpolate_from_desired_state: true` (`jtc_streaming.sh`) más configurar `set_tcp_load` resolvió la falta de fluidez y bajó la vibración TCP de `2.36 mm` a **`1.56 ± 0.05 mm`**.
-- **Limitación actual:** el error medio de apuntado sigue en ~14° (combinación de la zona muerta de 5° + retraso) con ~17 arranques/min; la mejora propuesta es pasar a control continuo de baja ganancia en lugar de zona muerta discreta.
+### 5.4 Ensamble desde CAD/USD, Autocolisión y Gemelo Digital
+- **Validado 3/3 en robot real (2026-12-09):** pirámide de 3 cubos de 30 mm (holgura 1.5 mm) generada desde `.STEP`/`.FCStd` → `.usda` (`docker/data/ensambles/`).
+- **Barrido aéreo + autocolisión (`self_collision.py`):** 6 vistas a hasta `0.435 m` cubren el 100 % del sector útil (`r ∈ [0.15, 0.42] m`, `[-90°, 90°]`) sin requerir zona fija con ArUco. Las vistas prueban giros de cámara `[0, -90, 180, 90]°` para evitar choque cámara-antebrazo (`C31` observado a 0.475–0.525 m).
+- **IK segura para cables (`03d015f`):** `pick_place.py` y `assembly_executor_node.py` eligen el equivalente ±360° más cercano para `J1/J4/J6` dentro de un rango seguro que evita enredar el cable de la cámara/ventosa.
+- **Gemelo digital (`assembly_sim_web.py`, puerto 8085):** muestra el robot real con mallas STL, los cubos detectados en vivo, permite arrastrar la zona de armado con el mouse (X, Y, giro), lanzar `~/survey` (*Detectar mesa*) e iniciar/detener el armado real.
 
 ---
 
-## 7. Puesta en Marcha Rápida (Robot Real)
+## 6. Subsistema en Curso: Migración a Stereolabs ZED 2i
 
-```bash
-# 0. En la Raspberry Pi (192.168.50.1) — servidor MJPEG de la Orbbec:
-setsid /tmp/pi_cam_server.sh >/dev/null 2>&1 </dev/null &
+Documentado en [`docs/CAMARA_ZED2I.md`](CAMARA_ZED2I.md). Motivación: reducir peso (`230 g` vs `310 g`) y obtener profundidad útil a **`0.3 m`** (la Astra tiene mínimo `0.6 m`, dejando un disco ciego sobre la mesa).
 
-# 1. En el Host (Arch) — puente de cámara (pull HTTP -> docker/data/.live_cam.jpg):
-cd ~/Projects/lite6_zed && docker/camera_bridge.sh
-# (Si la cámara está conectada por USB local al host: CAM_SRC=/dev/video0 docker/camera_bridge.sh)
-
-# 2. Iniciar contenedor persistente con GPU:
-docker start lite6_gpu
-
-# 3. Bringup (driver, MoveIt, orbbec_uvc, TF calibrado, recarga JTC streaming):
-docker exec lite6_gpu bash /home/ubuntu/.ros/lite6_handeye/sim_scripts/run_real_bringup.sh
-
-# 4. Tracker + App Web (http://localhost:8080) — MUEVE EL ROBOT:
-docker exec -it lite6_gpu bash /home/ubuntu/.ros/lite6_handeye/sim_scripts/pt_real.sh true
-
-# Guardar el robot en su caja (SIN herramientas):
-docker exec lite6_gpu python3 /home/ubuntu/.ros/lite6_handeye/sim_scripts/pose_guardado.py
-```
+- **Hecho:** soporte CAD impreso y montado (`cad/adaptador_zed2i/`), contenedor `lite6_zed2i` (ZED SDK 5.6.1, HD1080), soporte en `sim_gazebo.launch.py` y `assembly_executor_node.py`, **355 corridas de calibración en simulación**, y prueba aislada de pick & place con ArUco (`1.2 mm` de repetibilidad relativa).
+- **Pendiente (bloqueante):** la calibración hand-eye en el robot real todavía no converge con exactitud suficiente y persiste error al tomar y dejar piezas en coordenadas absolutas de la mesa.
 
 ---
 
-## 8. Hoja de Ruta (Etapas 0–6)
+## 7. Hoja de Ruta (Estado al 2026-12-26)
 
-| Etapa | Alcance | Criterio de aceptación | Estado |
+| Etapa | Alcance | Estado (Orbbec) | Estado (ZED 2i) |
 |---|---|---|---|
-| **0. Base** | Hand-eye, seguimiento de personas, soporte CAD v3, simulación Gazebo. | Calibración < 2 mm, seguimiento fluido. | ✅ Hecho |
-| **1. Pick & place con ventosa** | Control de vacío (`set_vacuum_gripper` o salida digital), máquina de estados (aproximación → contacto → vacío → verificación → levantar → transporte → soltar) con MoveIt. | 20/20 bloques de A a B con error ≤ 3 mm. | ⏳ Pendiente |
-| **2. Mesa de trabajo calibrada** | Tablero ChArUco fijo definiendo el marco `workbench` + zonas (entrega, armado, descarte). | Colocar bloque en coords `workbench` con error ≤ 3 mm. | ⏳ Pendiente |
-| **3. Pose de piezas en mesa** | Pose 3-DOF `(x, y, yaw)` sobre cara conocida (RGB + profundidad o contorno/ICP 2D), usando vistas oblicuas a ≥ 0.6 m (`observation_viewpoints`). | Error ≤ 3 mm y ≤ 3°. | ⏳ Pendiente |
-| **4. "Muéstrale y enséñale"** | Recorte junto a muñecas de YOLO pose + embedding visual (p. ej. DINOv2 ONNX); modo enseñanza (par embedding → pose destino) y modo trabajo. | ≥ 95 % de acierto con 4 piezas distintas. | ⏳ Pendiente |
-| **5. STEP → plan de montaje** | Parseo de `.STEP` con FreeCAD/OpenCascade: grafo de contactos/gravedad → orden de montaje, cara plana de agarre y pose destino en `workbench`; validación previa en Gazebo. | Apilar 3–4 bloques en robot real con error ≤ 3 mm/pieza. | ⏳ Pendiente |
-| **6. Reconocimiento desde CAD** | Comparación contra renders del STEP sin enseñanza previa; verificación visual post-colocación; opcionalmente pose 6D (limitado por 4 GB VRAM). | Identificación y verificación robusta. | ⏳ Pendiente |
+| **0. Base** | Hand-eye, seguimiento 6-DOF, soporte CAD, simulación Gazebo. | ✅ Validado | 🟡 Driver y sim OK; falta hand-eye real |
+| **1. Pick & place con ventosa** | Ventosa real (`sync=False`/`wait=False`), `pick_place_node`, `handover_node`. | ✅ Validado (pick + 6/6 entregas) | ❌ Error en robot real |
+| **2. Mesa de trabajo calibrada** | Mesa 80×80 cm medida, zonas (`zonas.yaml`), `xy_correction.yaml`, barrido total del área. | ✅ Validado (falta marcador propio para zona de armado) | ⏳ Pendiente |
+| **3. Pose de piezas en mesa** | Detección RGB por color/saturación, ajuste de silueta y pilas; `depth_measure.py` listo sin integrar. | ✅ Funcional en RGB (falta integrar profundidad) | ⏳ Pendiente |
+| **4. "Muéstrale y enséñale"** | Reconocer pieza mostrada por la persona y asociarla a su destino. | ⏳ Pendiente | ⏳ Pendiente |
+| **5. STEP/USD → plan de montaje** | `cad_to_usd` → `assembly_plan` → `assembly_executor` + gemelo digital 3D. | ✅ Validado 3/3 en pirámide (falta medir error mm/pieza) | ⏳ Pendiente |
+| **6. Reconocimiento desde CAD / Verificación** | Identificación sin enseñanza previa y verificación post-colocación. | ⏳ Pendiente | ⏳ Pendiente |
 
 ---
 
-## 9. Puntos Clave, Discrepancias y Preguntas Abiertas para Revisar en Gemini
+## 8. Puntos Clave y Preguntas Abiertas para Revisión Técnica
 
-Estos son los temas de mayor impacto técnico para discutir en la revisión:
-
-1. **Sobrecarga mecánica del efector (658 g vs 600 g nominales):**
-   - La herramienta completa ya excede la capacidad del Lite 6 antes de levantar una pieza (20–50 g).
-   - Opciones: aligerar soporte/quitar carcasa a la Astra, cambiar a cámara más liviana, pasar a configuración **eye-to-hand** (cámara fija mirando la mesa + persona) o aceptar sobrecarga con velocidades/aceleraciones reducidas.
-2. **Canal de profundidad (RGB-D) vs puente MJPEG actual:**
-   - El nuevo puente desde la Raspberry Pi (`pi_cam_server.sh` + `camera_bridge.sh`) solo transporta **RGB MJPEG** (sin nube de puntos ni mapa de profundidad).
-   - Además, la Astra Pro Plus tiene profundidad mínima de **0.6 m**, lo que deja un disco ciego interior (`r < 0.30 m`) y obliga a vistas oblicuas (`48°–62°`), reduciendo el área observable+agarrable a un anillo `r ≈ 0.30–0.44 m`.
-   - Decidir cómo obtener profundidad en las Etapas 1–3: correr `OrbbecSDK_ROS2` en la Pi (publicando por red), conectar la Orbbec directo al PC, o resolver la pose 3-DOF de piezas en la mesa solo con **RGB + plano conocido de `workbench` + altura conocida desde el `.STEP`** (evitando por completo el ruido y rango mínimo del depth de la Astra).
-3. **Código de `suction_grasp` no presente en `src/lite6_handeye/`:**
-   - Tanto `README.md` como `docs/ROADMAP.md` mencionan un módulo `suction_grasp` validado en Gazebo (< 0.3 mm), pero en el árbol actual de `src/lite6_handeye/` no existe `suction_grasp.py` ni `suction_grasp_node.py` (solo permanecen `observation_viewpoints` en `pose_sampler.py` y los campos `cloud_topic`/`cloud_min_range` en `presets.py`). Conviene confirmar si fue eliminado intencionalmente al reenfocar el repo o si debe reescribirse para la Etapa 1.
-4. **Precisión de la calibración Hand-Eye antes de Pick & Place:**
-   - La calibración actual (`1.93 mm` RMS) se resolvió con K nominal y poca diversidad de ejes de rotación. Para cumplir el criterio de ≤ 3 mm en pick & place conviene recalibrar con `orbbec_intrinsics.yaml`, 25 poses y J4/J6 iniciales cerca de 0°, y verificar tocando físicamente una esquina del tablero con la ventosa.
-5. **Control del seguimiento de personas:**
-   - El error medio de apuntado (~14°) y los ~17 arranques/min se deben en gran parte a la zona muerta de 5°/2°. Evaluar si migrar a un controlador proporcional continuo (con ganancia suave cerca del centro) mejora la experiencia al "mostrar la pieza".
-6. **Presupuesto de cómputo (RTX 3050, 4 GB VRAM):**
-   - Actualmente corren `yolo26n-pose` + `osnet_ain_x1_0` en CUDA. Al sumar DINOv2 (Etapa 4) o segmentación/pose 6D (Etapa 6), habrá que planificar carga bajo demanda o modelos compactos/cuantizados (FP16/INT8) para no agotar los 4 GB de VRAM.
-7. **Activación del vacío del Vacuum Gripper Lite:**
-   - Falta confirmar en el hardware real si el vacío se controla vía servicio `xarm_api` (`set_vacuum_gripper`) o salida digital de herramienta, y cómo leer la confirmación de agarre (sensor de vacío).
+1. **Resolver la calibración Hand-Eye real de la ZED 2i:**
+   - Investigar por qué 355 corridas en Gazebo convergen pero en el robot real queda error al hacer pick & place (posibles causas: offset lente izquierda vs `zed_camera_link`, distorsión/rectificación HD1080, sincronización de timestamps entre `lite6_zed2i` y `/ufactory/joint_states`, o rigidez del soporte).
+2. **Medir el error cuantitativo de ensamble (Etapa 5):**
+   - La pirámide 3/3 con Orbbec se validó visualmente; falta medir el error real por pieza contra la meta de `≤ 3 mm` (usando `medir_torre_3d.py` / `medir_torre_rgb.py`).
+3. **Modelar el conector del cable de la ventosa en colisiones:**
+   - Provocó choques `C31` en vistas oblicuas (J3 ≈ 2.3, J5 ≈ 1.8 rad) pese a pasar la comprobación actual. Falta añadirlo a `self_collision.py` y al URDF/SRDF.
+4. **Integración de profundidad (`depth_measure.py`):**
+   - En Orbbec, `OrbbecSDK_ROS2 v1` desconecta `uvcvideo` al arrancar (requiere sacar RGB + depth del mismo driver v1 y vistas oblicuas por el mínimo de 0.6 m). Si se resuelve la ZED 2i (mínimo 0.3 m), la profundidad aérea directa a `0.435 m` simplificaría todo el pipeline.
+5. **Sobrecarga térmica/mecánica de la muñeca:**
+   - Con Orbbec (`658 g` > `600 g` nominales) hubo episodios puntuales de sobretemperatura en J5 (`C15`) y J6 (`C16`). Migrar exitosamente a ZED 2i (`-80 g`) devuelve la herramienta cerca del límite nominal.
+6. **Evolución hacia Etapa 4 y Etapa 6 (posible arquitectura Doble Sistema VLM + ejecutor clásico):**
+   - Con un **Sistema 1** geométrico y determinista ya funcional (`assembly_executor`, `handover`, IK segura), queda abierto evaluar si las Etapas 4 (*muéstrale y enséñale*) y 6 (*verificación post-colocación / recuperación de fallos*) se resuelven mejor con embeddings clásicos (DINOv2) o con una capa **Sistema 2 basada en VLM** sobre el ejecutor actual, respetando el límite de 4 GB VRAM de la RTX 3050.
