@@ -246,9 +246,12 @@ class AssemblyExecutorNode(Node):
         Si ninguna, la primera con IK (move_joint decide). (q, ok)."""
         yaw = float(np.arctan2(xy[1], xy[0]))
         first = None
-        for off in np.radians([float(v) for v in self.P('view_yaw_offsets_deg')]):
+        offs = np.radians([float(v) for v in self.P('view_yaw_offsets_deg')])
+        # La IK es local: con el brazo lejos (p. ej. tras el barrido del otro lado) no converge en giros que sí
+        # sirven, así que cada giro se prueba también con semilla en la vista de reposo.
+        for off, seed in ((o, s_) for o in offs for s_ in (q_from, self.q_view)):
             T_eef = det.observe_eef_pose(xy, float(h), self.X, self.table_z, yaw + off)
-            q_v, ok = pp.lite6_ik_6dof(T_eef, q_from)
+            q_v, ok = pp.lite6_ik_6dof(T_eef, seed)
             if not ok:
                 continue
             q_v = pp.unwind(q_v, q_from)

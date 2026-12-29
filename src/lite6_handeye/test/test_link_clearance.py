@@ -49,3 +49,17 @@ def test_executor_margin_uses_every_leg():
     links = SimpleNamespace(path_margin=lambda a, b: (-0.01 if b == 3 else 0.02, ('a', 'b')))
     assert link_margin(SimpleNamespace(links=links), 1, 2)[0] == 0.02
     assert link_margin(SimpleNamespace(links=links), 1, 2, 3, 4)[0] == -0.01
+
+
+def test_near_view_found_from_the_far_side():
+    """2026-12-29: tras el barrido del otro lado, la IK no convergía en los giros sin choque y el armado abortaba."""
+    from lite6_handeye import assembly_executor_node as ae
+    from lite6_handeye import pick_place as pp
+    from lite6_handeye import transforms as tr
+    X = tr.make_T(np.diag([-1.0, -1.0, 1.0]), [0.0598, -0.0687, 0.0385])
+    rest, scan = np.radians([16, -6, 53, 0, 59, 106]), np.array([-1.5927, 0.3488, 1.7793, 0.0, 1.4305, 1.7673])
+    for off in (-90.0, 180.0):
+        par = {'view_yaw_offsets_deg': [off]}
+        node = SimpleNamespace(P=par.get, X=X, table_z=0.0, q_view=rest, sc=None)
+        q, ok = ae.AssemblyExecutorNode.view_q_from(node, np.array([0.071, 0.305]), 0.18, scan)
+        assert ok and pp.within_limits(q)
