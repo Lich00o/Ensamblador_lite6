@@ -7,6 +7,7 @@ set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; C=lite6_app; A="$ROOT/docker/data_app_zed"; D="$ROOT/docker/data"
 if [ "$1" = stop ]; then docker stop -t 15 $C; docker rm $C >/dev/null; exit 0; fi
 [ -z "$(docker ps -q --filter "name=^$C\$")" ] || { echo "ya está abierta: http://127.0.0.1:8085"; exit 1; }
+[ -z "$(docker ps -q --filter "name=^lite6_mueve\$")" ] || { echo "start_politica_sombra.sh está moviendo el robot (contenedor lite6_mueve): esperar a que termine"; exit 1; }
 docker rm $C >/dev/null 2>&1 || true
 [ -f "$D/zed2i_calib.yaml" ] || { echo "falta $D/zed2i_calib.yaml"; exit 1; }
 L="$A/logs/$(date +%Y%m%d_%H%M%S)"; mkdir -p "$L" "$A/data"; ln -sfn "$(basename "$L")" "$A/logs/ultimo"
@@ -21,8 +22,9 @@ docker run -d --name $C --init --network host --ipc host --cap-add SYS_NICE -e R
 # conexiones con el robot cada 0.1 s (retransmisiones, rto) y ping con hora: para explicar los cortes de comunicación
 ( while [ -n "$(docker ps -q --filter "name=^$C\$")" ]; do for _ in $(seq 50); do echo "@$(date +%s.%N)"; ss -tinHO dst 192.168.1.153; sleep 0.1; done; done > "$L/red_tcp.log" 2>&1 ) </dev/null >/dev/null 2>&1 &
 ( while [ -n "$(docker ps -q --filter "name=^$C\$")" ]; do ping -D -i 0.2 -c 25 192.168.1.153; done > "$L/red_ping.log" 2>&1 ) </dev/null >/dev/null 2>&1 &
-for _ in $(seq 110); do
+for _ in $(seq 240); do
   docker logs $C 2>&1 | grep -q "app lista" && { docker logs $C 2>&1 | tail -8; echo "http://127.0.0.1:8085  logs: $L"; exit 0; }
   [ -n "$(docker ps -q --filter "name=^$C\$")" ] || break; sleep 1
 done
-docker logs --tail 30 $C; exit 1
+docker logs --tail 30 $C; echo "no arrancó; logs: $L"
+docker stop -t 15 $C >/dev/null 2>&1 || true; exit 1

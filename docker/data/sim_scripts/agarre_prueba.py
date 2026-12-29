@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 from xarm.wrapper import XArmAPI
 
+import autochoque
 import ir_barrido as ib
 from lite6_handeye import cube_depth as cd, cube_survey as cs, pick_place as pp, piece_detector as det, zed_camera
 from politica_sombra import capture
@@ -61,7 +62,8 @@ def pick_one(seen, color):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 allow_abbrev=False)     # el .sh busca --go tal cual
     ap.add_argument('--color', default='rojo')
     ap.add_argument('--giro', type=float, default=0.0, choices=[0.0, 90.0, 180.0])
     ap.add_argument('--go', action='store_true')
@@ -80,21 +82,32 @@ def main():
 
     def check(q0, q1, what, low=ib.MIN_TOOL_Z):
         c, z = e.sc.path_clearance(q0, q1)[0], pp.min_tool_height(q0, q1, TCP, samples=80)
-        print(f'  {what}: holgura cámara-brazo {1000 * c:.0f} mm, herramienta a {1000 * z:.0f} mm', flush=True)
-        if c < ib.P['path_clearance_m'] or z < low:
+        m = e.links.path_margin(q0, q1, np.radians(2))
+        print(f'  {what}: holgura cámara-brazo {1000 * c:.0f} mm, herramienta a {1000 * z:.0f} mm, '
+              f'piezas {1000 * m[0]:.0f} mm sobre el mínimo {m[1]}', flush=True)
+        if c < ib.P['path_clearance_m'] or z < low or m[0] < 0:
             raise Alto(f'{what}: sin margen')
 
     def go(q1, what, low=ib.MIN_TOOL_Z):
-        check(q_now(), q1, what, low)
+        q = q_now()
+        check(q, q1, what, low)
+        autochoque.anotar(q)
         r = arm.set_servo_angle(angle=[float(v) for v in q1], speed=np.radians(12), mvacc=np.radians(50), is_radian=True,
                                 wait=True, timeout=60)
         if r or arm.error_code:
             raise Alto(f'{what}: código {r}, error {arm.error_code}')
 
     def z_to(tip, speed):
-        p = arm.get_position(is_radian=True)[1]
-        if np.abs(np.array(p[:3]) - 1000 * pp.lite6_fk(q_now())[:3, 3]).max() > 2:
+        q, p = q_now(), arm.get_position(is_radian=True)[1]
+        if np.abs(np.array(p[:3]) - 1000 * pp.lite6_fk(q)[:3, 3]).max() > 2:
             raise Alto(f'la posición del controlador {np.round(p[:3], 1).tolist()} no es la de la brida (¿TCP configurado?)')
+        T = pp.lite6_fk(q)
+        T[2, 3] = tip + TCP
+        dst, ok = pp.lite6_ik_6dof(T, q)
+        m = e.links.path_margin(q, dst)[0] if ok else -np.inf
+        if m < 0:
+            raise Alto(f'vertical a {1000 * tip:.0f} mm: ' + (f'piezas {-1000 * m:.0f} mm por debajo del mínimo' if ok else 'sin IK'))
+        autochoque.anotar(q)
         r = arm.set_position(p[0], p[1], 1000 * (tip + TCP), p[3], p[4], p[5], speed=speed, mvacc=100, is_radian=True,
                              wait=True, timeout=40)
         if r or arm.error_code:
@@ -113,6 +126,8 @@ def main():
             if not pp.within_limits(up) or np.abs(dn - up).max() > 1.0:
                 continue
             c = min(e.sc.path_clearance(q0, up)[0], e.sc.path_clearance(up, dn)[0])
+            if c < ib.P['path_clearance_m'] or min(e.links.path_margin(u, v)[0] for u, v in ((q0, up), (up, dn))) < 0:
+                continue
             for g in ([a.giro, -a.giro] if a.giro else [0.0]):
                 try:
                     pl = pp.solve([f['x'], f['y'], SIZE + LIFT], float(pp.wrap(yaw + np.radians(g))), up, TCP) if g else up
@@ -122,6 +137,8 @@ def main():
                 if not pp.within_limits(pl) or np.abs(pd - pl).max() > 1.0:
                     continue
                 cg = min(c, e.sc.path_clearance(up, pl)[0], e.sc.path_clearance(pl, pd)[0], e.sc.path_clearance(pl, q0)[0])
+                if g and min(e.links.path_margin(u, v)[0] for u, v in ((up, pl), (pl, pd), (pl, q0))) < 0:
+                    continue
                 if best is None or cg > best[0]:
                     best = (cg, yaw, up, pl, g)
         if best is None or best[0] < ib.P['path_clearance_m']:
@@ -201,9 +218,11 @@ def main():
             print(f'DESCENTRADO al tomar (centro del cubo - ventosa): ({o[0]:+.2f}, {o[1]:+.2f}) mm, {np.hypot(*o):.2f} mm')
         print(f'devuelto a {1000 * np.hypot(f3["x"] - f2["x"], f3["y"] - f2["y"]):.1f} mm de donde estaba')
     except Alto as x:
-        print(f'ALTO: {x}' + (' | el vacío sigue ENCENDIDO, con el cubo quizá tomado' if vac else ''), flush=True)
+        print(f'ALTO: {x}', flush=True)
         raise SystemExit(1)
-    finally:
+    finally:                                        # también si falla la cámara (SystemExit) o con Ctrl+C
+        if vac:
+            print('ATENCIÓN: el vacío sigue ENCENDIDO, con el cubo quizá tomado', flush=True)
         arm.disconnect()
 
 

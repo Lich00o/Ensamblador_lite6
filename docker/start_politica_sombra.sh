@@ -30,6 +30,7 @@ esac
 if [[ " $* " == *" --go "* ]] && [ -n "$(docker ps -q --filter "name=^lite6_app$")" ]; then
   echo "la app de armado está abierta y también manda al robot: primero docker/start_app_zed.sh stop"; exit 1
 fi
+[[ " $* " == *" --go "* ]] && MODO=(--rm --name lite6_mueve)     # nombre fijo: uno solo a la vez, y start_app_zed.sh lo ve
 exec docker run "${MODO[@]}" --init --network host --ipc host --cpus 4 --memory 4g -e PYTHONDONTWRITEBYTECODE=1 \
   -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-42}" -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST -e PYTHONPATH=/codigo \
   -v "$ROOT/src/lite6_handeye:/codigo:ro" -v "$ROOT/docker/data/sim_scripts:/scripts:ro" -v "$NET:/red/best.pt:ro" \

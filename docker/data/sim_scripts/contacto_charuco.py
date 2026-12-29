@@ -20,8 +20,9 @@ import cv2
 import numpy as np
 from xarm.wrapper import XArmAPI
 
+import autochoque
 import ir_barrido as ib
-from lite6_handeye import pick_place as pp, piece_detector as det, zed_camera
+from lite6_handeye import link_clearance, pick_place as pp, piece_detector as det, zed_camera
 from lite6_handeye.charuco import BoardConfig, CharucoPoseEstimator
 from politica_sombra import capture
 
@@ -92,10 +93,16 @@ def mover(a):
             raise SystemExit(f'ALTO: robot código {c}, error {arm.error_code}')
         return np.array(q[:6])
 
+    def piezas(*route):
+        m = min((e.links.path_margin(u, v, np.radians(2)) for u, v in zip(route, route[1:])), key=lambda k: k[0])
+        if m[0] < 0:
+            raise SystemExit(f'ALTO: {m[1][0]} y {m[1][1]} quedarían {-1000 * m[0]:.0f} mm por debajo del mínimo')
+
     def vertical(z, speed):
-        p = arm.get_position(is_radian=True)[1]
-        if np.abs(np.array(p[:3]) - 1000 * pp.lite6_fk(q_now())[:3, 3]).max() > 2:
+        q, p = q_now(), arm.get_position(is_radian=True)[1]
+        if np.abs(np.array(p[:3]) - 1000 * pp.lite6_fk(q)[:3, 3]).max() > 2:
             raise SystemExit('ALTO: la posición del controlador no es la de la brida')
+        autochoque.anotar(q)
         r = arm.set_position(p[0], p[1], 1000 * (z + TCP), p[3], p[4], p[5], speed=speed, mvacc=100, is_radian=True,
                              wait=True, timeout=60)
         if r or arm.error_code:
@@ -117,12 +124,19 @@ def mover(a):
             if T0[2, 2] > -0.999 or np.hypot(*(t[:2] - c)) > 10 or not 3 <= t[2] <= 30:
                 raise SystemExit(f'ALTO: la punta no está sobre la esquina {a.n}: {t.round(1).tolist()}')
             print(f'punta en ({t[0]:.1f}, {t[1]:.1f}, {t[2]:.1f}) mm; correr ({a.a:+.1f}, {a.b:+.1f}) mm')
+            Tc = T0.copy()
+            Tc[:2, 3] += np.array([a.a, a.b]) / 1000
+            qc, ok = pp.lite6_ik_6dof(Tc, q0)
+            if not ok:
+                raise SystemExit('ALTO: sin IK para la corrección')
+            piezas(q0, qc)
             if not a.go:
                 return
             p = arm.get_position(is_radian=True)[1]
             if np.abs(np.array(p[:3]) - 1000 * T0[:3, 3]).max() > 2:
                 raise SystemExit('ALTO: la posición del controlador no es la de la brida')
             start()
+            autochoque.anotar(q0)
             r = arm.set_position(p[0] + a.a, p[1] + a.b, p[2], p[3], p[4], p[5], speed=5, mvacc=50, is_radian=True, wait=True, timeout=20)
             if r or arm.error_code:
                 raise SystemExit(f'ALTO: movimiento código {r}, error {arm.error_code}')
@@ -144,6 +158,8 @@ def mover(a):
         else:
             up0 = q0
         if a.cmd == 'subir':
+            if not link_clearance.moves_away([m[0] for m in e.links.path(q0, up0, np.radians(1))]):
+                raise SystemExit('ALTO: al subir se acercarían dos piezas del brazo: subir a mano')
             print(f'punta a {1000 * tip_z:.0f} mm' + ('' if low_now else ': ya está arriba'))
             if a.go and low_now:
                 start()
@@ -162,6 +178,7 @@ def mover(a):
         best = (min(e.sc.path_clearance(up0, pre)[0], e.sc.path_clearance(pre, low)[0]), yaw, pre)
         if best[0] < ib.P['path_clearance_m']:
             raise SystemExit(f'ALTO: holgura cámara-brazo de {1000 * best[0]:.0f} mm')
+        piezas(q0, up0, pre, low)
         z = pp.min_tool_height(up0, best[2], TCP, samples=80)
         print(f'esquina {a.n}: ({1000 * x:.1f}, {1000 * y:.1f}) mm, giro {a.giro:.0f} (J6 {np.degrees(best[2][5]):.0f}°), holgura cámara-brazo '
               f'{1000 * best[0]:.0f} mm, traslado a {1000 * z:.0f} mm de la mesa, baja a {a.alto:.0f} mm')
@@ -173,6 +190,7 @@ def mover(a):
         start()
         if low_now:
             vertical(ABOVE, 25)
+        autochoque.anotar(q_now())
         r = arm.set_servo_angle(angle=[float(v) for v in best[2]], speed=np.radians(12), mvacc=np.radians(50), is_radian=True,
                                 wait=True, timeout=60)
         if r or arm.error_code:
@@ -213,7 +231,8 @@ def ajuste(d):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 allow_abbrev=False)     # el .sh busca --go tal cual
     ap.add_argument('cmd', choices=['medir', 'ir', 'corregir', 'subir', 'error', 'ajuste'])
     ap.add_argument('n', type=int, nargs='?', default=0)
     ap.add_argument('a', type=float, nargs='?')

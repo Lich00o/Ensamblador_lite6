@@ -5,7 +5,7 @@
   estereo tomar --vueltas 10 --go    recorre el plan ida y vuelta y guarda las esquinas de cada lente (MUEVE) -> estereo.npz
                          para cortar entre dos poses: crear el archivo PARAR en la carpeta de salida
                          --seg 20: promedia 20 s por pose; J4 se mece sola en ciclos de ~19 s (2026-12-28) y una foto suelta engaña
-  estereo retroceder --go            tras un C22: vuelve despacio a la última pose buena (retroceso.json) (MUEVE)
+  estereo retroceder --go            tras un C22: vuelve despacio a la pose de la que salió el último movimiento (retroceso.json) (MUEVE)
   estereo resolver       calcula el montaje; no cambia ningún archivo de calibración -> estereo_calib.json
 El ajuste minimiza el error en píxeles de todas las esquinas en las dos lentes, con los intrínsecos de fábrica rectificados.
 Lo lanza docker/start_politica_sombra.sh estereo ...
@@ -20,13 +20,14 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
-from lite6_handeye import pick_place as pp, zed_camera
+from autochoque import RETRO, anotar, links
+from lite6_handeye import link_clearance, pick_place as pp, zed_camera
 from lite6_handeye.charuco import BoardConfig, CharucoPoseEstimator
 from lite6_handeye.pose_sampler import generate_viewpoints
 from lite6_handeye.transforms import inv_T, make_T
 
 IP, TCP, Z = '192.168.1.153', 0.071, '/zed/zed_node/'
-STOP, RETRO = '/salida/PARAR', '/salida/retroceso.json'
+STOP = '/salida/PARAR'
 PLAN, DATA, TOUCH = '/salida/estereo_plan.json', '/salida/estereo.npz', '/salida/contacto.json'
 BASE = 0.12                      # m entre lentes, solo para planificar; el cálculo usa la del camera_info
 # articulaciones permitidas (grados): alrededor de las vistas de barrido (J2 -17..20, J3 64..102, J4 0, J5 79..82, J6 101..109),
@@ -69,22 +70,23 @@ def touch_corners():
     return np.array([(xs[0], ys[0]), (xs[-1], ys[0]), (xs[-1], ys[-1]), (xs[0], ys[-1]), (xs[len(xs) // 2], ys[len(ys) // 2])])
 
 
-def links(cam, n=700):
-    from autochoque import Links
-    from lite6_handeye import genesis_scene as G, sim_camera
-    return Links(G.robot_description(cam.X @ inv_T(sim_camera.T_LINK_OPTICAL), zed=True), n)
-
-
 def retroceder(go):
+    if not os.path.exists(RETRO):
+        raise SystemExit('ALTO: no hay ninguna pose guardada (retroceso.json): mover a mano')
     with open(RETRO) as f:
-        g = np.array(json.load(f)['pose'])
-    L, arm = links(zed_camera.load(), 2000), connect()
+        d = json.load(f)
+    g = np.array(d['pose'])
+    L, arm = links(zed_camera.load()), connect()
     try:
-        q = np.array(arm.get_servo_angle(is_radian=True)[1][:6])
-        m = [L.margin(q + s * (g - q)) for s in np.linspace(0, 1, 25)]
+        c, q = arm.get_servo_angle(is_radian=True)
+        if c not in (0, 1):                             # 1 = lectura buena con un error del robot sin borrar (el C22)
+            raise SystemExit(f'ALTO: no se pudieron leer las articulaciones (código {c})')
+        q = np.array(q[:6])
+        m = [v[0] for v in L.path(q, g, np.radians(1))]
+        print(f'pose guardada: {d.get("hora", "sin hora")}, a {np.degrees(np.abs(g - q).max()):.1f}° de aquí')
         print(f'de {np.degrees(q).round(1).tolist()} a {np.degrees(g).round(1).tolist()}; error {arm.error_code}')
-        print('margen (mm) en el camino:', [round(1000 * v[0]) for v in m])
-        if m[-1][0] < 0 or any(b[0] < a[0] - 0.003 for a, b in zip(m, m[1:]) if a[0] < 0):
+        print('margen (mm) en el camino:', [round(1000 * v) for v in m])
+        if m[-1] < 0 or not link_clearance.moves_away(m):
             raise SystemExit('ALTO: el camino de vuelta se acerca a un choque')
         if not go:
             print('solo plan: no se movió')
@@ -109,7 +111,7 @@ def plan(n_max, from_retro):
     ib.Ex._plan_scan = lambda *_: None
     cam = zed_camera.load()
     e = ib.planner(cam)
-    L = links(cam)
+    L = e.links
     if from_retro:
         with open(RETRO) as f:
             q0 = np.array(json.load(f)['pose'])
@@ -174,10 +176,10 @@ def plan(n_max, from_retro):
     legs = list(zip([q0] + route, route))
     ang = np.degrees([np.abs(b - a).max() for a, b in legs])
     Q = np.degrees(np.array([q0] + route))
-    w = min(links(cam, 2500).path_margin(a, b, np.radians(2)) for a, b in legs)
+    w = min((L.path_margin(a, b, np.radians(2)) for a, b in legs), key=lambda k: k[0])
     print(f'piezas no vecinas: el peor par es {w[1][0]} - {w[1][1]}, con {1000 * w[0]:.0f} mm de sobra sobre el mínimo')
-    if w[0] < -0.004:
-        raise SystemExit('ALTO: con la malla fina una ruta queda corta')
+    if w[0] < -0.002:
+        raise SystemExit('ALTO: revisada cada 2°, una ruta queda corta')
     tz = np.degrees([np.arccos(np.clip(-(pp.lite6_fk(v) @ cam.X)[2, 2], -1, 1)) for v in route])
     print(f'{len(route)} poses. Holgura cámara-brazo mínima {1000 * min(e.sc.path_clearance(a, b)[0] for a, b in legs):.0f} mm, '
           f'herramienta a no menos de {1000 * min(pp.min_tool_height(a, b, TCP, samples=60) for a, b in legs):.0f} mm de la mesa')
@@ -286,6 +288,7 @@ def tomar(go, laps, seconds=0.0):
                 print('PARAR: corte pedido', flush=True)
                 break
             i, g = k + 1, route[k]
+            anotar(q)
             r = arm.set_servo_angle(angle=[float(v) for v in g], speed=np.radians(15), mvacc=np.radians(60), is_radian=True,
                                     wait=True, timeout=60)
             if r or arm.error_code:
@@ -439,7 +442,8 @@ def resolver():
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 allow_abbrev=False)     # el .sh busca --go tal cual
     ap.add_argument('cmd', choices=['plan', 'tomar', 'retroceder', 'resolver'])
     ap.add_argument('--poses', type=int, default=24)
     ap.add_argument('--vueltas', type=int, default=1)

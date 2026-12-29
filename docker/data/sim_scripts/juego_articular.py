@@ -15,6 +15,7 @@ import time
 
 import numpy as np
 
+import autochoque
 import calib_estereo as ce
 from lite6_handeye import pick_place as pp, zed_camera
 from lite6_handeye.charuco import BoardConfig, CharucoPoseEstimator
@@ -28,7 +29,8 @@ def plan():
     import ir_barrido as ib
     ib.Ex._plan_scan = lambda *_: None
     cam = zed_camera.load()
-    e, L, arm = ib.planner(cam), ce.links(cam, 2500), ce.connect()
+    e, arm = ib.planner(cam), ce.connect()
+    L = e.links
     q0 = ce.read_q(arm)
     arm.disconnect()
     poses, tag = [], []                      # tag: articulación, lado de llegada (0 si no hay foto), repetición
@@ -78,6 +80,7 @@ def tomar(go):
             if os.path.exists(ce.STOP):
                 print('PARAR: corte pedido', flush=True)
                 break
+            autochoque.anotar(ce.read_q(arm))
             c = arm.set_servo_angle(angle=g, speed=np.radians(15), mvacc=np.radians(60), is_radian=True, wait=True, timeout=30)
             if c or arm.error_code:
                 raise SystemExit(f'ALTO: movimiento código {c}, error {arm.error_code}')
@@ -168,7 +171,8 @@ def resolver():
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 allow_abbrev=False)     # el .sh busca --go tal cual
     ap.add_argument('cmd', choices=['plan', 'tomar', 'empuje', 'resolver'])
     ap.add_argument('--seg', type=float, default=180)
     ap.add_argument('--go', action='store_true')

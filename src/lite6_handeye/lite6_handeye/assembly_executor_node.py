@@ -55,6 +55,7 @@ from lite6_handeye import depth_measure as dm
 from lite6_handeye import pick_place as pp
 from lite6_handeye import piece_detector as det
 from lite6_handeye.image_conv import image_to_numpy, to_bgr
+from lite6_handeye.link_clearance import Links
 
 J = [f'joint{i}' for i in range(1, 7)]
 SCAN_DIR = '/tmp/assembly_scan'      # fotos anotadas del último barrido (las sirve la web del gemelo)
@@ -62,6 +63,14 @@ SCAN_DIR = '/tmp/assembly_scan'      # fotos anotadas del último barrido (las s
 
 class Abort(Exception):
     pass
+
+
+def link_margin(node, *qs):
+    """(m, par) de sobra sobre la distancia mínima entre piezas en la ruta articular qs; (inf, None) sin el modelo."""
+    links = getattr(node, 'links', None)
+    if links is None:
+        return np.inf, None
+    return min((links.path_margin(a, b) for a, b in zip(qs, qs[1:])), key=lambda m: m[0])
 
 
 class AssemblyExecutorNode(Node):
@@ -115,6 +124,7 @@ class AssemblyExecutorNode(Node):
         d('camera_info_topic', '/camera/color/camera_info')
         d('camera_box_center', [0.0])         # caja de la cámara en link_eef para la autocolisión ([0.0] = Orbbec)
         d('camera_box_size', [0.0])
+        d('check_links', False)               # exige la distancia mínima entre todas las piezas (link_clearance) en cada movimiento
         d('obstacle_clearance_m', 0.012)      # holgura mín. cámara/ventosa - piezas ya colocadas al tomar/dejar
         # profundidad registrada a la imagen (ZED: /zed/zed_node/depth/depth_registered, 32FC1 en m). Si se da,
         # la vista de cerca mide el alto con la profundidad y toma el xy del centroide 3D de la cara superior.
@@ -145,7 +155,14 @@ class AssemblyExecutorNode(Node):
                 pp.CAMERA_BOX = (box['box_center'], box['box_size'])   # también para el chequeo de altura
             self.sc = SelfCollision.from_urdf(open(D + 'twin_robot_description.urdf').read(), spacing=0.006, **box)
         except Exception as e:  # noqa: BLE001
+            if P('check_links'):
+                raise
             self.get_logger().warn(f'sin chequeo de autocolisión cámara-brazo: {e!r}')
+        self.links = None
+        if P('check_links'):                  # si falta el modelo, no arranca
+            with open(D + 'twin_robot_description.urdf') as f:
+                self.links = Links(f.read())
+            self.get_logger().info('chequeo de distancia entre piezas activo')
         home = np.array(P('home_xy'), dtype=float)
         self.Q_HOME_XY = home
         self.q_view, _ = self.view_q(home, [float(P('wide_view_m'))])
@@ -243,9 +260,10 @@ class AssemblyExecutorNode(Node):
             if self.sc.clearance(q_v)[0] < float(self.P('camera_clearance_m')):
                 continue
             need = float(self.P('path_clearance_m'))
-            if self.sc.path_clearance(q_from, q_v, step_rad=0.05)[0] >= need or \
-                    min(self.sc.path_clearance(q_from, self.q_view, step_rad=0.05)[0],
-                        self.sc.path_clearance(self.q_view, q_v, step_rad=0.05)[0]) >= need:
+            if (self.sc.path_clearance(q_from, q_v, step_rad=0.05)[0] >= need and link_margin(self, q_from, q_v)[0] >= 0) or \
+                    (min(self.sc.path_clearance(q_from, self.q_view, step_rad=0.05)[0],
+                         self.sc.path_clearance(self.q_view, q_v, step_rad=0.05)[0]) >= need
+                     and link_margin(self, q_from, self.q_view, q_v)[0] >= 0):
                 return q_v, True
         return (first, True) if first is not None else (None, False)
 
@@ -293,6 +311,12 @@ class AssemblyExecutorNode(Node):
                 continue
             if self.sc is None:
                 return yaw
+            m = link_margin(self, *qs)
+            if m[0] >= 0:                       # hasta el primer punto: directo o por la vista de reposo
+                m = max(link_margin(self, seed, qs[0]), link_margin(self, seed, self.q_view, qs[0]), key=lambda k: k[0])
+            if m[0] < 0:
+                self.log(f'    giro {np.degrees(yaw):.0f}°: {m[1][0]} y {m[1][1]} quedarían {-1000 * m[0]:.0f} mm bajo el mínimo')
+                continue
             c = min(self.sc.clearance(q_)[0] for q_ in qs)
             # el traslado articular hasta el primer punto también debe quedar holgado (directo o por la vista
             # de reposo, como hace move_joint); los tramos en recta entre puntos van con la misma orientación
@@ -305,7 +329,7 @@ class AssemblyExecutorNode(Node):
             if best is None or key > best[0]:
                 best = (key, yaw, c, path)
         if best is None:
-            raise Abort('sin IK con ningún giro de herramienta')
+            raise Abort('ningún giro de herramienta tiene IK y distancia suficiente')
         self.log(f'  giro de herramienta {np.degrees(best[1]):.0f}° (holgura cámara-brazo {1000 * best[2]:.0f} mm, '
                  f'traslado {1000 * best[3]:.0f} mm)')
         return best[1]
@@ -424,6 +448,9 @@ class AssemblyExecutorNode(Node):
 
     def run_traj(self, qs, times):
         self.check_stop()
+        m = link_margin(self, self.q(), *qs)
+        if m[0] < 0:
+            raise Abort(f'{m[1][0]} y {m[1][1]} quedarían {-1000 * m[0]:.0f} mm por debajo de su distancia mínima: no se mueve')
         if not self.ac.wait_for_server(timeout_sec=5.0):
             raise Abort('sin acción del controlador de trayectoria')
         g = FollowJointTrajectory.Goal()
@@ -456,13 +483,14 @@ class AssemblyExecutorNode(Node):
         if self.sc is not None:
             need = float(self.P('path_clearance_m'))
             d, who, s_ = self.sc.path_clearance(q0, q_dst, step_rad=0.05)
-            if d < need:
+            if d < need or link_margin(self, q0, q_dst)[0] < 0:
                 # desvío por la vista de reposo (cámara lejos del antebrazo) si así ambos tramos quedan holgados
                 d1 = self.sc.path_clearance(q0, self.q_view, step_rad=0.05)[0]
                 d2 = self.sc.path_clearance(self.q_view, q_dst, step_rad=0.05)[0]
-                if min(d1, d2) >= need and pp.min_tool_height(q0, self.q_view, self.tcp, samples=60) >= floor \
+                if min(d1, d2) >= need and link_margin(self, q0, self.q_view, q_dst)[0] >= 0 \
+                        and pp.min_tool_height(q0, self.q_view, self.tcp, samples=60) >= floor \
                         and pp.min_tool_height(self.q_view, q_dst, self.tcp, samples=60) >= floor:
-                    self.log(f'  traslado directo con la cámara a {1000 * d:.0f} mm de {who}: paso por reposo')
+                    self.log(f'  traslado directo sin margen (cámara a {1000 * d:.0f} mm de {who}): paso por reposo')
                     self.run_traj([self.q_view], [max(2.0, float(np.max(np.abs(self.q_view - q0)))
                                                       / float(self.P('joint_vel')))])
                     q0 = self.q_view

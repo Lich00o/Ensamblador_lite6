@@ -11,6 +11,8 @@
 - Una foto suelta cae en un momento cualquiera del ciclo. Por eso las capturas anteriores (290 y 58 paradas) y la prueba
   por articulación (`juego`) no sirven para calibrar. Hay que promediar unos 20 s por pose.
 - El 2026-12-28 el robot se detuvo por choque consigo mismo (C22, hombro contra antebrazo). Toda ruta nueva se valida en Genesis.
+- Los scripts con `--go` y la app miden ahora la distancia entre todas las piezas antes de mover (`link_clearance.py`).
+  Rechazan agarres a unos 0.15 m de la base: la herramienta quedaría a menos de 60 mm de ella (margen para la manguera).
 
 ## Siguiente paso
 Captura de 29 poses con 20 s en cada una (unos 12 min). El primer intento se cortó en la pose 1 por un fallo al guardar la

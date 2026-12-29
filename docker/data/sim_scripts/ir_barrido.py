@@ -2,7 +2,8 @@
 """Lleva el brazo a una vista del barrido del ejecutor (la 1.ª por defecto) con la ZED 2i. Sin --go solo planifica.
 
 Usa el planificador de assembly_executor (mismas vistas y holguras) y el SDK en modo 0: no correrlo con el bringup de ROS
-activo. Traslado articular lento, revisado antes: holgura cámara-brazo y altura de la herramienta sobre la mesa.
+activo. Traslado articular lento, revisado antes: holgura cámara-brazo, distancia entre todas las piezas (autochoque.py) y
+altura de la herramienta sobre la mesa.
 Lo lanza docker/start_politica_sombra.sh ir [--vista N] [--go]
 """
 import argparse
@@ -13,6 +14,7 @@ from types import SimpleNamespace
 import numpy as np
 from xarm.wrapper import XArmAPI
 
+import autochoque
 from lite6_handeye import genesis_scene as G, pick_place as pp, sim_camera, zed_camera
 from lite6_handeye.assembly_executor_node import AssemblyExecutorNode as Ex
 from lite6_handeye.self_collision import SelfCollision
@@ -30,7 +32,7 @@ def planner(cam):
     e = SimpleNamespace(P=P.get, X=cam.X, table_z=0.0, size=0.030, r_lim=[0.15, 0.42], deg_lim=[-90.0, 90.0],
                         Q_SEED=Ex.Q_SEED, Q_HOME_XY=np.array([0.28, 0.0]), log=lambda s: print(s, flush=True),
                         info=SimpleNamespace(width=zed_camera.W, height=zed_camera.H), scan_lock=threading.Lock(),
-                        sc=SelfCollision.from_urdf(urdf, spacing=0.006, **box))
+                        sc=SelfCollision.from_urdf(urdf, spacing=0.006, **box), links=autochoque.links(cam))
     e.view_q = lambda xy, hs: Ex.view_q(e, xy, hs)
     e.q_view, _ = e.view_q(e.Q_HOME_XY, [P['wide_view_m']])
     Ex._plan_scan(e, cam.K, cam.D)
@@ -38,7 +40,8 @@ def planner(cam):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 allow_abbrev=False)     # el .sh busca --go tal cual
     ap.add_argument('--vista', type=int, default=1)
     ap.add_argument('--vel', type=float, default=10.0, help='grados/s (máx. 20)')
     ap.add_argument('--ip', default='192.168.1.153')
@@ -63,13 +66,15 @@ def main():
         def margin(route):
             legs = list(zip(route, route[1:]))
             return (min(e.sc.path_clearance(u, v)[0] for u, v in legs),
-                    min(pp.min_tool_height(u, v, 0.071, samples=80) for u, v in legs))
-        ok = lambda m: m[0] >= P['path_clearance_m'] and m[1] >= MIN_TOOL_Z        # noqa: E731
+                    min(pp.min_tool_height(u, v, 0.071, samples=80) for u, v in legs),
+                    min((e.links.path_margin(u, v, np.radians(2)) for u, v in legs), key=lambda k: k[0]))
+        ok = lambda m: m[0] >= P['path_clearance_m'] and m[1] >= MIN_TOOL_Z and m[2][0] >= 0        # noqa: E731
         routes = [[q0, goal]] + ([[q0, e.q_view, goal]] if e.q_view is not None else [])
         found = next(((r, m) for r in routes for m in [margin(r)] if ok(m)), None)
         for r in routes:
             m = margin(r)
-            print(f'ruta de {len(r) - 1} tramo(s): holgura cámara-brazo {1000 * m[0]:.0f} mm, herramienta a {1000 * m[1]:.0f} mm de la mesa')
+            print(f'ruta de {len(r) - 1} tramo(s): holgura cámara-brazo {1000 * m[0]:.0f} mm, herramienta a {1000 * m[1]:.0f} mm de la mesa, '
+                  f'piezas {1000 * m[2][0]:.0f} mm sobre el mínimo {m[2][1]}')
         if found is None:
             raise SystemExit('ALTO: ninguna ruta tiene margen')
         route = found[0]
@@ -81,7 +86,8 @@ def main():
         arm.set_mode(0)
         arm.set_state(0)
         time.sleep(1)
-        for v in route[1:]:
+        for u, v in zip(route, route[1:]):
+            autochoque.anotar(u)
             r = arm.set_servo_angle(angle=[float(t) for t in v], speed=np.radians(min(a.vel, 20.0)), mvacc=np.radians(50),
                                     is_radian=True, wait=True, timeout=90)
             if r or arm.error_code:
