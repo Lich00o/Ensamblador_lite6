@@ -56,6 +56,7 @@ from lite6_handeye import pick_place as pp
 from lite6_handeye import piece_detector as det
 from lite6_handeye.image_conv import image_to_numpy, to_bgr
 from lite6_handeye.link_clearance import Links
+from lite6_handeye.photo_recorder import PhotoRecorder
 
 J = [f'joint{i}' for i in range(1, 7)]
 SCAN_DIR = '/tmp/assembly_scan'      # fotos anotadas del último barrido (las sirve la web del gemelo)
@@ -125,6 +126,7 @@ class AssemblyExecutorNode(Node):
         d('camera_box_center', [0.0])         # caja de la cámara en link_eef para la autocolisión ([0.0] = Orbbec)
         d('camera_box_size', [0.0])
         d('check_links', False)               # exige la distancia mínima entre todas las piezas (link_clearance) en cada movimiento
+        d('record_dir', '')                   # carpeta donde guardar cada foto analizada sin dibujos (photo_recorder); vacío: no guarda
         d('obstacle_clearance_m', 0.012)      # holgura mín. cámara/ventosa - piezas ya colocadas al tomar/dejar
         # profundidad registrada a la imagen (ZED: /zed/zed_node/depth/depth_registered, 32FC1 en m). Si se da,
         # la vista de cerca mide el alto con la profundidad y toma el xy del centroide 3D de la cara superior.
@@ -142,6 +144,7 @@ class AssemblyExecutorNode(Node):
 
         D = P('data_dir')
         self.X = calib_io.tf_dict_to_T(calib_io.load_result(D + P('calib_file'))['eef_to_optical'])
+        self.rec = PhotoRecorder(P('record_dir'), log=self.get_logger().warn) if P('record_dir') else None
         self.r_lim = [float(v) for v in P('pick_area_r_m')]
         self.deg_lim = [float(v) for v in P('pick_area_deg')]
         # Autocolisión cámara-brazo: mallas de colisión del URDF (cache de la web del gemelo o /robot_description)
@@ -507,6 +510,11 @@ class AssemblyExecutorNode(Node):
         dt = float(np.linalg.norm(np.subtract(b, a))) / float(self.P('lin_speed')) / len(qs)
         self.run_traj(qs, [dt * (i + 1) for i in range(len(qs))])
 
+    def record(self, kind, bgr, T, K, Dd, depth=None, cubes=(), **extra):
+        if self.rec is not None:
+            self.rec.save(kind, bgr, self.q(), T, K, Dd, depth, cubes, arista_m=self.size, mesa_z=self.table_z,
+                          pieza=self.twin.get('active'), usd=self.twin.get('usd'), **extra)
+
     def grab_bgr(self):
         self.img = None
         t = time.monotonic()
@@ -578,6 +586,7 @@ class AssemblyExecutorNode(Node):
         bgr = self.grab_bgr()
         T = pp.lite6_fk(self.q()) @ self.X
         f = cd.refine(bgr, c, [o for o in inv if o is not c], self.size, T, K, Dd, self.table_z)
+        self.record('cerca', bgr, T, K, Dd, cubes=[f] if f else [], buscado=[c['x'], c['y'], c['yaw']])
         if f is None or f['contrast'] < cd.MIN_CONTRAST:
             self.log('  de cerca: no distingo el borde del cubo')
             return None
@@ -648,7 +657,7 @@ class AssemblyExecutorNode(Node):
         T = pp.lite6_fk(self.q()) @ self.X
         # Segmenta por cada color por separado: así un cubo que toca otra cosa saturada de otro tono
         # (p. ej. el rojo junto a la cinta verde) no se funde en una sola mancha.
-        found, labels = [], None
+        found, labels, dep = [], None, None
         if self.P('depth_topic'):                     # por la forma 3D; el color solo etiqueta
             dep = self.grab_depth_median()
             area = det.zone_mask(bgr.shape, T, K, Dd, center, list(search), self.table_z, margin=0.02)
@@ -662,6 +671,7 @@ class AssemblyExecutorNode(Node):
             )
         if labels is None:
             found = cs.dedupe(found, self.size)
+        self.record('mesa', bgr, T, K, Dd, dep, found, tonos=labels)
         hues = []
         dbg = bgr.copy()
         for i, f in enumerate(found):
@@ -727,6 +737,7 @@ class AssemblyExecutorNode(Node):
                 max_residual_px=float(self.P('max_residual_px')) * 2.0,
                 min_sat=int(self.P('wide_min_saturation')), fit_height=False, hue=hue,
             )
+        self.record('verificacion', bgr, T, K, Dd, cubes=found, destino=[*st.target_xy, st.piece_yaw, st.target_top_z])
         if not found:
             self.log(f'  verificación {st.name}: no veo la pieza en su destino')
             return None

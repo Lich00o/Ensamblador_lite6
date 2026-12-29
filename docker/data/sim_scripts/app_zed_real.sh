@@ -48,7 +48,7 @@ BAG=$!
 ros2 run lite6_handeye assembly_executor --ros-args -p data_dir:=$D/ -p usd_path:="$USD" -p calib_file:=zed2i_calib.yaml \
   -p image_topic:=$Z/rgb/color/rect/image -p camera_info_topic:=$Z/rgb/color/rect/camera_info -p depth_topic:=$Z/depth/depth_registered \
   -p "camera_box_center:=[0.0, -0.070, -0.001]" -p "camera_box_size:=[0.183, 0.038, 0.088]" \
-  -p "assembly_origin_xy:=[$ORIGEN]" -p release_gap_m:=-0.002 -p joint_vel:=${VEL:-0.15} -p check_links:=true > /logs/executor.log 2>&1 &
+  -p "assembly_origin_xy:=[$ORIGEN]" -p release_gap_m:=-0.002 -p joint_vel:=${VEL:-0.15} -p check_links:=true -p record_dir:=/logs/datos > /logs/executor.log 2>&1 &
 TWIN_CAMERA=zed2i python3 -u -m lite6_handeye.assembly_sim_web --live --host 127.0.0.1 --port 8085 --usd "$USD" --data-dir $D \
   --image-topic $Z/rgb/color/rect/image --info-topic $Z/rgb/color/rect/camera_info > /logs/web.log 2>&1 &
 ( mkdir -p /logs/fotos; while sleep 0.3; do for f in /tmp/assembly_*.jpg; do       # cada foto analizada, con su hora
