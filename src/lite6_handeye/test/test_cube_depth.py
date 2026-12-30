@@ -1,4 +1,6 @@
 """Detección por la forma 3D: el resultado no puede depender del color del cubo."""
+import os
+
 import cv2
 import numpy as np
 import pytest
@@ -65,6 +67,17 @@ def test_stack_neighbours_and_other_objects():
     assert len(bad) == 1                                    # alto de 1,5 aristas: no es un cubo
     got = sorted((round(d['x'], 2), d['layers']) for d in f)
     assert got == [(0.24, 1), (0.27, 1), (0.30, 2)]
+
+
+def test_spool_is_not_split_into_cubes():
+    # profundidad real (2026-12-30): carrete de filamento junto a la mesa, tan alto como 3 cubos; daba 3 cubos falsos
+    z = np.load(os.path.join(os.path.dirname(__file__), 'carrete_zed.npz'))
+    area = np.zeros(z['prof_mm'].shape, np.uint8)
+    v0, v1, u0, u1 = z['area']
+    area[v0:v1, u0:u1] = 255
+    dep = np.where(z['prof_mm'] > 0, z['prof_mm'] / 1000, np.nan).astype(np.float32)
+    seeds, bad = cd.find_seeds(dep, z['T'], z['K'], z['D'], SIZE, float(z['mesa_z']), area, step=1)
+    assert seeds == [] and bad
 
 
 def test_empty_table_and_no_depth():

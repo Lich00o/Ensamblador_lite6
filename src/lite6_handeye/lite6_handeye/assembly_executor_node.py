@@ -649,7 +649,7 @@ class AssemblyExecutorNode(Node):
             self.depth_refine(f, T, K)
         return self.apply_xy_corr(f)
 
-    def look(self, q_look, floor, K, Dd, ref, center, search, min_sat, residual, dbg_path=None, dbg_poly=None):
+    def look(self, q_look, floor, K, Dd, ref, center, search, min_sat, residual, dbg_path=None, dbg_poly=None, r_max=None):
         """Va a q_look, toma foto y devuelve (detecciones, tonos)."""
         self.move_joint(q_look, floor)
         time.sleep(0.8)
@@ -664,6 +664,10 @@ class AssemblyExecutorNode(Node):
             found, labels, bad = cd.detect(bgr, dep, T, K, Dd, self.size, self.table_z, area)
             for b in bad:
                 self.log(f'  3D: algo que no parece un cubo en {b}')
+            far = [np.hypot(f['x'], f['y']) > (r_max or np.inf) for f in found]
+            if any(far):                              # fuera de la mesa de trabajo no se puede tomar nada
+                self.log(f'  3D: {sum(far)} objeto(s) a más de {1000 * r_max:.0f} mm de la base: no cuentan')
+                found, labels = ([v for v, no in zip(vs, far) if not no] for vs in (found, labels))
         for hue_c in cs.HUE_CENTERS.values() if labels is None else ():
             found += det.detect_cubes_diff(
                 bgr, ref, T, K, Dd, center, list(search), self.size, self.table_z,
@@ -785,7 +789,8 @@ class AssemblyExecutorNode(Node):
             lo, hi = fp.min(axis=0), fp.max(axis=0)
             found, hues = self.look(q_s, floor, K, Dd, None, (lo + hi) / 2, list(hi - lo),
                                     int(self.P('wide_min_saturation')), res,
-                                    dbg_path=f'{SCAN_DIR}/vista_{i + 1}.jpg', dbg_poly=fp)
+                                    dbg_path=f'{SCAN_DIR}/vista_{i + 1}.jpg', dbg_poly=fp,
+                                    r_max=max(reach, self.r_lim[1]) + self.size)
             for f, hue in zip(found, hues):
                 if not cs.points_in_poly([[f['x'], f['y']]], fp)[0]:
                     continue                           # en el borde de la foto: lo ve mejor otra vista

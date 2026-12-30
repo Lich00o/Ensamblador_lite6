@@ -97,7 +97,11 @@ def find_seeds(depth, T, K, D, size, table_z, area, step=2):
             g = cv2.kmeans(np.float32(p), count, None, crit, 5, cv2.KMEANS_PP_CENTERS)[1].ravel()
             groups = [p[g == j] for j in range(count)]
         for q in groups:
-            x, y, _, _, yq = _rect(q, height)
+            x, y, a, b, yq = _rect(q, height)
+            if count > 1 and (max(a, b) > 1.7 * size or min(a, b) < 0.55 * size):   # mancha que no se parte en cuadrados
+                bad.append(f'({1000 * x:.0f}, {1000 * y:.0f}) mm, trozo de {1000 * max(a, b):.0f} x {1000 * min(a, b):.0f} '
+                           f'x {1000 * height:.0f} mm')
+                continue
             out.append({'x': x, 'y': y, 'yaw': yaw if count > 1 else yq, 'height': height, 'layers': int(round(k))})
     return out, bad
 
