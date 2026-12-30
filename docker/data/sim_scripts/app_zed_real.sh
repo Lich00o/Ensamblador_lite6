@@ -62,5 +62,17 @@ if [ -z "$LISTA" ]; then
   echo "la app no arrancó (¿lite6_zed2i en marcha?). Ejecutor:"; tail -15 /logs/executor.log; echo "Web:"; tail -5 /logs/web.log
   cerrar 1
 fi
+# Al habilitar el robot, su driver apaga y vuelve a encender el controlador; a veces queda apagado (2026-12-30) y
+# rechaza toda trayectoria. Encenderlo no mueve el brazo: mantiene la posición.
+JTC=
+for _ in 1 2 3 4; do
+  ros2 service call /controller_manager/list_controllers controller_manager_msgs/srv/ListControllers 2>&1 \
+    | grep -qE "name='lite6_traj_controller', state='active'" && { JTC=1; break; }
+  echo "controlador de trayectorias apagado: lo enciendo"
+  ros2 service call /controller_manager/switch_controller controller_manager_msgs/srv/SwitchController \
+    "{activate_controllers: [lite6_traj_controller], strictness: 2}" >/dev/null 2>&1
+  sleep 2
+done
+[ -n "$JTC" ] || { echo "el controlador de trayectorias no enciende: no abro la app"; cerrar 1; }
 echo "app lista"
 wait

@@ -49,11 +49,13 @@ from trajectory_msgs.msg import JointTrajectoryPoint
 from lite6_handeye import assembly_exec as aex
 from lite6_handeye import calib_io
 from lite6_handeye import cube_depth as cd
+from lite6_handeye import cube_stack as stack
 from lite6_handeye import cube_survey as cs
 from lite6_handeye import cube_watch as cw
 from lite6_handeye import depth_measure as dm
 from lite6_handeye import pick_place as pp
 from lite6_handeye import piece_detector as det
+from lite6_handeye import table_map
 from lite6_handeye.image_conv import image_to_numpy, to_bgr
 from lite6_handeye.link_clearance import Links
 from lite6_handeye.photo_recorder import PhotoRecorder
@@ -126,6 +128,7 @@ class AssemblyExecutorNode(Node):
         d('camera_box_center', [0.0])         # caja de la cámara en link_eef para la autocolisión ([0.0] = Orbbec)
         d('camera_box_size', [0.0])
         d('check_links', False)               # exige la distancia mínima entre todas las piezas (link_clearance) en cada movimiento
+        d('unstack', True)                    # si el cubo pedido está debajo de otro, apartar el de encima a un lugar libre
         d('record_dir', '')                   # carpeta donde guardar cada foto analizada sin dibujos (photo_recorder); vacío: no guarda
         d('obstacle_clearance_m', 0.012)      # holgura mín. cámara/ventosa - piezas ya colocadas al tomar/dejar
         # profundidad registrada a la imagen (ZED: /zed/zed_node/depth/depth_registered, 32FC1 en m). Si se da,
@@ -161,6 +164,7 @@ class AssemblyExecutorNode(Node):
             if P('check_links'):
                 raise
             self.get_logger().warn(f'sin chequeo de autocolisión cámara-brazo: {e!r}')
+        self.free, self.tall_near, self.uncover = None, [], None     # mesa libre, pilas cerca del agarre, pila recién destapada
         self.links = None
         if P('check_links'):                  # si falta el modelo, no arranca
             with open(D + 'twin_robot_description.urdf') as f:
@@ -275,8 +279,9 @@ class AssemblyExecutorNode(Node):
 
     def obstacle_clearance(self, q):
         """Distancia mín. (aprox., m) de la herramienta (caja de la cámara muestreada + ventosa) a las piezas
-        ya colocadas (cajas entre la mesa y su cara superior); +inf si no hay."""
-        if not getattr(self, 'placed', None):
+        ya colocadas y a las pilas sueltas más altas que el destino (cajas desde la mesa); +inf si no hay."""
+        pieces = [*(getattr(self, 'placed', None) or []), *(getattr(self, 'tall_near', None) or [])]
+        if not pieces:
             return np.inf
         if not hasattr(self, '_tool_pts'):
             bc, bs = pp.CAMERA_BOX if pp.CAMERA_BOX is not None else (None, None)
@@ -289,7 +294,7 @@ class AssemblyExecutorNode(Node):
             self._tool_pts = np.c_[np.array(pts), np.ones(len(pts))]
         P_ = (pp.lite6_fk(q) @ self._tool_pts.T).T[:, :3]
         best = np.inf
-        for (cx, cy, yaw, top) in self.placed:
+        for (cx, cy, yaw, top) in pieces:
             c, s_ = np.cos(yaw), np.sin(yaw)
             dx, dy = P_[:, 0] - cx, P_[:, 1] - cy
             u, v = np.abs(c * dx + s_ * dy), np.abs(-s_ * dx + c * dy)
@@ -313,7 +318,7 @@ class AssemblyExecutorNode(Node):
                 continue
             obst = min(self.obstacle_clearance(q_) for q_ in (qs[:-1] if ignore_last else qs))
             if obst < float(self.P('obstacle_clearance_m')):
-                self.log(f'    giro {np.degrees(yaw):.0f}°: la herramienta quedaría a {1000 * obst:.0f} mm de una pieza colocada')
+                self.log(f'    giro {np.degrees(yaw):.0f}°: la herramienta quedaría a {1000 * obst:.0f} mm de otra pieza')
                 continue
             if self.sc is None:
                 return yaw
@@ -649,7 +654,7 @@ class AssemblyExecutorNode(Node):
             self.depth_refine(f, T, K)
         return self.apply_xy_corr(f)
 
-    def look(self, q_look, floor, K, Dd, ref, center, search, min_sat, residual, dbg_path=None, dbg_poly=None, r_max=None):
+    def look(self, q_look, floor, K, Dd, ref, center, search, min_sat, residual, dbg_path=None, dbg_poly=None, r_max=None, photos=None):
         """Va a q_look, toma foto y devuelve (detecciones, tonos)."""
         self.move_joint(q_look, floor)
         time.sleep(0.8)
@@ -660,6 +665,8 @@ class AssemblyExecutorNode(Node):
         found, labels, dep = [], None, None
         if self.P('depth_topic'):                     # por la forma 3D; el color solo etiqueta
             dep = self.grab_depth_median()
+            if photos is not None:
+                photos.append((bgr, dep, T, K, Dd))
             area = det.zone_mask(bgr.shape, T, K, Dd, center, list(search), self.table_z, margin=0.02)
             found, labels, bad = cd.detect(bgr, dep, T, K, Dd, self.size, self.table_z, area)
             for b in bad:
@@ -765,6 +772,7 @@ class AssemblyExecutorNode(Node):
                 cv2.imwrite(f'{SCAN_DIR}/{f["img"]}', f['closeup'])
             out.append({'img': f['img'], 'rgb': f.get('rgb'), 'color': cs.hue_to_color(f['hue_meas'])[0], 'x': f['x'], 'y': f['y'],
                         'yaw': f['yaw'], 'height': f.get('height_m', f['height']), 'residual_px': f['residual_px'],
+                        'debajo': f.get('debajo'), 'nivel': max(1, int(round(f['height'] / self.size))),
                         'ok': f['residual_px'] <= float(self.P('conf_residual_px'))})
         return out
 
@@ -780,6 +788,7 @@ class AssemblyExecutorNode(Node):
         kw = dict(conf_residual_px=float(self.P('conf_residual_px')), hue_tol=float(self.P('hue_tol')))
         seen = []
         inv = []
+        photos = []
         os.makedirs(SCAN_DIR, exist_ok=True)
         for old in os.listdir(SCAN_DIR):
             os.remove(os.path.join(SCAN_DIR, old))
@@ -790,7 +799,7 @@ class AssemblyExecutorNode(Node):
             found, hues = self.look(q_s, floor, K, Dd, None, (lo + hi) / 2, list(hi - lo),
                                     int(self.P('wide_min_saturation')), res,
                                     dbg_path=f'{SCAN_DIR}/vista_{i + 1}.jpg', dbg_poly=fp,
-                                    r_max=max(reach, self.r_lim[1]) + self.size)
+                                    r_max=max(reach, self.r_lim[1]) + self.size, photos=photos)
             for f, hue in zip(found, hues):
                 if not cs.points_in_poly([[f['x'], f['y']]], fp)[0]:
                     continue                           # en el borde de la foto: lo ve mejor otra vista
@@ -809,18 +818,197 @@ class AssemblyExecutorNode(Node):
             self.log(f'barrido {i + 1}/{len(self.scan_views)} ({1000 * c[0]:.0f}, {1000 * c[1]:.0f}) mm '
                      f'a {1000 * h:.0f} mm: {len(found)} detección(es)')
         self.log(f'barrido del área: {cs.summary(inv)}')
+        if photos:
+            self.free = table_map.free_map(photos, self.table_z)
+        if photos and self.show_stacks(seen, photos):
+            self.link_stacks(inv, seen)
+            n = len(self.scan_views)
+            self.twin_pub(scan={'n': n, 'total': n, 'stamp': stamp, 'pilas': True, 'cubes': self.save_closeups(seen, 'pila')})
         return inv
+
+    def show_stacks(self, seen, photos):
+        """Qué hay debajo de cada cubo apilado. Lo de abajo no se agarra con esta medida: solo dice qué apartar."""
+        any_ = False
+        for i, f in enumerate(seen):
+            n = int(round(f['height'] / self.size))
+            if n < 2:
+                continue
+            try:
+                f['debajo'] = stack.below(photos, f, self.size, self.table_z)
+                self.log('  pila: ' + stack.describe(cs.hue_to_color(f['hue_meas'])[0], f['debajo'], n))
+                f['closeup'] = stack.picture(photos, f, f['debajo'], self.size, self.table_z)
+                f['img'] = f'cubo_pila_{i + 1}.jpg'
+                cv2.imwrite(f'{SCAN_DIR}/{f["img"]}', f['closeup'])
+                any_ = True
+            except Exception as e:  # noqa: BLE001
+                self.log(f'  pila: no se pudo analizar ({e!r})')
+        return any_
+
+    @staticmethod
+    def link_stacks(inv, seen):
+        """Copia a cada cubo del inventario lo que se vio debajo."""
+        for it in inv:
+            for f in seen:
+                if f.get('debajo') is not None and np.hypot(f['x'] - it['x'], f['y'] - it['y']) < 0.005:
+                    it['debajo'] = f['debajo']
+
+    def loose_top(self, inv):
+        """Alto (m sobre la mesa) de la pila suelta más alta; 0 si solo hay cubos sueltos de un nivel."""
+        hs = [c['layers'] * self.size for c in inv or []] + ([self.uncover[2]] if self.uncover else [])
+        top = max(hs, default=0.0)
+        return top if top > 1.5 * self.size else 0.0
+
+    def covering(self, inv, want):
+        """Cubo de encima de una pila que tapa uno del color pedido (el que esté menos enterrado). None si no hay."""
+        best = None
+        for c in inv:
+            if not c['reachable'] or c['bad'] or want is None:
+                continue
+            for d in c.get('debajo') or []:
+                if d['color'] == want and (best is None or c['layers'] - d['layers'] < best[0]):
+                    best = (c['layers'] - d['layers'], c)
+        return best and best[1]
+
+    def relook(self, inv, K, Dd, steps):
+        """Mira solo donde se acaba de quitar un cubo de una pila y actualiza ahí el inventario. None: hay que barrer."""
+        x, y, h_left = self.uncover
+        floor = self.table_z + max([h_left, self.size, self.loose_top(inv)]
+                                   + [p[3] - self.table_z for p in self.placed]) + 0.03
+        top, low = float(self.P('survey_view_m')), float(self.P('wide_view_m'))
+        q, _ = self.view_q((x, y), np.arange(top, low - 1e-6, -0.025))
+        self.uncover = None
+        if q is None:
+            self.log('  pila destapada: sin vista para mirarla sola, repito el barrido')
+            return None
+        photos, near = [], 0.07
+        found, hues = self.look(pp.unwind(q, self.q()), floor, K, Dd, None, (x, y), [2 * near, 2 * near],
+                                int(self.P('wide_min_saturation')), float(self.P('max_residual_px')) * 2.0, photos=photos)
+        for f, hue in zip(found, hues):
+            f['hue_meas'] = hue
+        keep = [c for c in inv if np.hypot(c['x'] - x, c['y'] - y) > near]
+        found = [f for f in found if np.hypot(f['x'] - x, f['y'] - y) <= near
+                 and all(np.hypot(f['x'] - c['x'], f['y'] - c['y']) > self.size / 2 for c in keep)]
+        new = cs.build_inventory(found, [f['hue_meas'] for f in found], self.size, float(self.P('reach_m')),
+                                 [s.target_xy for s in steps], exclude_box=self.assembly_box(steps),
+                                 conf_residual_px=float(self.P('conf_residual_px')), hue_tol=float(self.P('hue_tol')))
+        for it in new:
+            it['reachable'] = it['reachable'] and cs.in_pick_area(it['x'], it['y'], self.r_lim, self.deg_lim)
+        if photos and self.show_stacks(found, photos):
+            self.link_stacks(new, found)
+        self.log(f'  pila destapada, medida de nuevo: {cs.summary(new)}')
+        inv = keep + new
+        self.twin_inventory(inv)
+        return inv
+
+    def set_aside(self, c, inv, K, Dd, steps, floor):
+        """Pasa el cubo de encima de una pila a un lugar libre de la mesa. Devuelve si se movió; actualiza inv."""
+        name = c['color'] or c['color_guess'] or 'cubo'
+        f = self.measure_near_3d(c, inv, K, Dd, floor)
+        if f is not None:
+            ok, why, _ = cs.confirm(None, f['hue'], f['height'], self.size)
+            self.log(f'  confirmación: {why}')
+            f = f if ok else None
+        if f is None:
+            c['bad'] = True
+            self.log('  de cerca no lo distingo: no lo aparto')
+            return False
+        n = max(2, int(round(f['height'] / self.size)))
+        others = [o for o in inv if o is not c]
+        avoid = [(o['x'], o['y']) for o in others] + [(d['x'], d['y']) for o in inv for d in o.get('debajo') or []] \
+            + [(f['x'], f['y'])] + [p[:2] for p in self.placed]
+        z_top = self.table_z + self.size
+        placed_z = max([self.table_z] + [p[3] for p in self.placed])
+        loose = max(self.loose_top(inv), n * self.size)
+        z_go = max(placed_z, self.table_z + loose) + self.size + 0.03          # el cubo colgado pasa sobre todo
+        target = None
+        for xy in table_map.spots(self.free, avoid, (f['x'], f['y']), self.r_lim, self.deg_lim, self.assembly_box(steps))[:6] \
+                if self.free is not None else []:
+            tool = float(np.arctan2(xy[1], xy[0]))
+            up, down = np.array([*xy, z_go]), np.array([*xy, z_top + float(self.P('release_gap_m'))])
+            try:
+                self.tall_near = self.taller(others, self.size)
+                yaw = self.best_tool_yaw([tool + k * np.pi / 2 for k in (0, -1, 1, 2)], [up, down, up], self.q())
+            except Abort:
+                continue
+            if self.view_q_from(np.array(xy), float(self.P('near_view_m')), self.q())[1]:
+                target = (xy, up, down, yaw)
+                break
+        if target is None:
+            c['bad'] = True
+            self.log(f'  no hay lugar libre y alcanzable para apartar el {name}')
+            return False
+        xy, up, down, yaw = target
+        self.log(f'  aparto el {name} a ({1000 * xy[0]:.0f}, {1000 * xy[1]:.0f}) mm')
+        pick_yaw = self.grab(f['x'], f['y'], self.table_z + n * self.size, z_go, self.taller(others, n * self.size), f'{name} (apartar)')
+        inv.remove(c)
+        self.uncover = (f['x'], f['y'], (n - 1) * self.size)
+        self.tall_near = self.taller(others, self.size)
+        self.twin_pub(target=list(xy))
+        self.move_joint(pp.solve(up, yaw, self.q(), self.tcp), z_go - 0.02)
+        self.line_td(up, down, yaw)
+        self.twin['carried'] = None
+        self.vacuum(False)
+        time.sleep(0.3)
+        self.line_td(down, up, yaw)
+        self.tall_near = []
+        # el cubo gira lo mismo que la herramienta
+        inv.append({**c, 'x': xy[0], 'y': xy[1], 'yaw': float(pp.wrap(f['yaw'] + yaw - pick_yaw)), 'height': self.size,
+                    'layers': 1, 'debajo': None, 'visits': 0})
+        self.twin_inventory(inv)
+        return True
+
+    def taller(self, items, height):
+        """Pilas de `items` más altas que `height`, como obstáculos para la herramienta."""
+        return [(o['x'], o['y'], o['yaw'], self.table_z + o['layers'] * self.size) for o in items
+                if o['layers'] * self.size > height + 0.5 * self.size]
+
+    def grab(self, px, py, p_top, z_lift, tall, carried):
+        """Baja con la ventosa, toma el cubo y sube a z_lift. Devuelve el giro de la herramienta."""
+        clear = float(self.P('clearance_m'))
+        p_app = np.array([px, py, p_top + clear])
+        p_grasp = np.array([px, py, p_top - float(self.P('press_m'))])
+        p_lift = np.array([px, py, z_lift])
+        a0 = float(np.arctan2(py, px))         # la ventosa es redonda: cualquier giro sirve para tomar
+        self.tall_near = tall
+        yaw = self.best_tool_yaw([a0 + np.radians(o) for o in (0, -90, 90, 180, -45, 45)],
+                                 [p_app, p_grasp, p_lift], self.q())
+        self.move_joint(pp.solve(p_app, yaw, self.q(), self.tcp), p_top + 0.02)
+        self.line_td(p_app, p_grasp, yaw)
+        self.twin['carried'] = carried
+        self.vacuum(True)
+        time.sleep(0.4)
+        self.line_td(p_grasp, p_lift, yaw)
+        self.tall_near = []
+        return yaw
 
     def acquire(self, st, inv, K, Dd, steps, floor):
         """Elige y confirma de cerca un cubo para la pieza st. Devuelve (x, y, yaw, z_tope, inv)."""
         want = cs.want_color(st.name, st.color, self.piece_colors)
+        moved = 0
         for attempt in range(2):
             if inv is None or attempt == 1:
+                self.uncover = None
                 inv = self.survey(K, Dd, steps, floor)
             while True:
+                if self.uncover:
+                    inv = self.relook(inv, K, Dd, steps)
+                    if inv is None:
+                        inv = self.survey(K, Dd, steps, floor)
+                floor = max(floor, self.table_z + self.loose_top(inv) + 0.03)
                 c = cs.pick_candidate(inv, want, np.mean([s.target_xy for s in steps], axis=0), self.size)
                 if c is None:
-                    break
+                    top = self.covering(inv, want) if self.P('unstack') and moved < 4 else None
+                    how = 'está debajo del'
+                    if top is None and attempt == 1 and want and self.P('unstack') and moved < 4:
+                        # dos barridos sin verlo: puede estar oculto; se destapa la pila más baja que haya a mano
+                        piles = [c_ for c_ in inv if c_['layers'] > 1 and c_['reachable'] and not c_['bad']]
+                        top, how = min(piles, key=lambda c_: c_['layers'], default=None), 'no se ve; busco debajo del'
+                    if top is None:
+                        break
+                    self.log(f'{st.name} ({want}): {how} {top["color"] or top["color_guess"]} de '
+                             f'({1000 * top["x"]:.0f}, {1000 * top["y"]:.0f}) mm')
+                    moved += self.set_aside(top, inv, K, Dd, steps, floor)
+                    continue
                 how = 'identificado desde arriba' if c['confident'] else 'color dudoso, confirmo de cerca'
                 self.log(f'{st.name} ({want or "cualquier color"}): voy a ({1000 * c["x"]:.0f}, '
                          f'{1000 * c["y"]:.0f}) mm, {how}' + (f'; {c["why"]}' if c.get('why') else ''))
@@ -844,6 +1032,8 @@ class AssemblyExecutorNode(Node):
                 self.twin_part(st.name, seen=seen, rgb=c.get('rgb'))      # con qué cubo se arma de verdad
                 k = max(1, int(round(f['height'] / self.size))) if check else 1
                 self.log(f'  agarro a {1000 * k * self.size:.0f} mm')
+                if k > 1:
+                    self.uncover = (f['x'], f['y'], (k - 1) * self.size)      # antes del siguiente agarre se vuelve a mirar
                 return f['x'], f['y'], f['yaw'], self.table_z + k * self.size, inv
             if attempt == 0:
                 self.log(f'sin candidatos para {st.name}: repito la vista aérea')
@@ -949,8 +1139,8 @@ class AssemblyExecutorNode(Node):
         if self.info is None:
             raise Abort('sin camera_info')
         K, Dd = np.array(self.info.k).reshape(3, 3), np.array(self.info.d)
-        press = float(self.P('press_m'))
         clear = float(self.P('clearance_m'))
+        self.tall_near, self.uncover = [], None
         max_placed_z = self.table_z
         self.placed = []                  # (x, y, giro, cara superior) de las piezas ya colocadas: obstáculos
         inv = None
@@ -962,10 +1152,11 @@ class AssemblyExecutorNode(Node):
             for st in steps:
                 want = cs.want_color(st.name, st.color, self.piece_colors)
                 c = cs.pick_candidate(inv, want, np.mean([s.target_xy for s in steps], axis=0), self.size)
+                top = self.covering(inv, want) if c is None and self.P('unstack') else None
                 self.log(f'  {st.name} ({want or "cualquiera"}) -> '
                          + (f'({1000 * c["x"]:.0f}, {1000 * c["y"]:.0f}) mm '
                             f'{"identificado" if c["confident"] else "dudoso, se confirmaría de cerca"}'
-                            if c else 'SIN CANDIDATO'))
+                            if c else f'debajo del {top["color"] or top["color_guess"]}: habría que apartarlo' if top else 'SIN CANDIDATO'))
             self.move_joint(self.q_view, floor)
             self.log('detección de la mesa lista: no se agarró nada')
             return
@@ -993,33 +1184,27 @@ class AssemblyExecutorNode(Node):
             # Pick
             self.twin_part(st.name, pick_xy=[px, py], pick_yaw=p_yaw)
             self.twin_pub(target=[px, py])
-            p_app = np.array([px, py, p_top + clear])
-            p_grasp = np.array([px, py, p_top - press])
-            p_lift = np.array([px, py, max(p_top, max_placed_z) + clear + 0.02])
-            a0 = float(np.arctan2(py, px))     # la ventosa es redonda: cualquier giro sirve para tomar
-            pick_tool_yaw = self.best_tool_yaw([a0 + np.radians(o) for o in (0, -90, 90, 180, -45, 45)],
-                                               [p_app, p_grasp, p_lift], self.q())
-            self.move_joint(pp.solve(p_app, pick_tool_yaw, self.q(), self.tcp), p_top + 0.02)
-            self.line_td(p_app, p_grasp, pick_tool_yaw)
-            self.twin['carried'] = st.name
-            self.vacuum(True)
-            time.sleep(0.4)
-            self.line_td(p_grasp, p_lift, pick_tool_yaw)
+            loose = self.loose_top(inv)       # pilas sueltas: el cubo colgado debe pasar por encima
+            tall = self.taller(inv, p_top - self.table_z)
+            z_go = self.table_z + loose + self.size + 0.03 if loose else 0.0
+            pick_tool_yaw = self.grab(px, py, p_top, max(max(p_top, max_placed_z) + clear + 0.02, z_go), tall, st.name)
 
             # Place
             ref_place_yaw = float(np.arctan2(st.target_xy[1], st.target_xy[0]))
             place_tool_yaw = pp.place_yaw(p_yaw, pick_tool_yaw, st.piece_yaw, ref_place_yaw)
+            p_up, p_out = (np.array([*p[:2], max(p[2], z_go)]) for p in (st.approach_xyz, st.retreat_xyz))
+            self.tall_near = self.taller(inv, st.target_top_z - self.table_z)
             # equivalentes cada 90° (simetría del cubo): el de más holgura cámara-brazo
             place_tool_yaw = self.best_tool_yaw([place_tool_yaw + k * np.pi / 2 for k in (0, -1, 1, 2)],
-                                                [st.approach_xyz, st.place_xyz, st.retreat_xyz], self.q())
-            q_place_app = pp.solve(st.approach_xyz, place_tool_yaw, self.q(), self.tcp)
+                                                [p_up, st.place_xyz, p_out], self.q())
+            q_place_app = pp.solve(p_up, place_tool_yaw, self.q(), self.tcp)
             self.twin_pub(target=[float(st.target_xy[0]), float(st.target_xy[1])])
             self.log(
                 f'[{idx}/{len(steps)}] colocando {st.name} en '
                 f'({1000 * st.target_xy[0]:.1f}, {1000 * st.target_xy[1]:.1f}, {1000 * st.target_top_z:.1f}) mm'
             )
-            self.move_joint(q_place_app, max(max_placed_z, st.target_top_z) + 0.03)
-            self.line_td(st.approach_xyz, st.place_xyz, place_tool_yaw)
+            self.move_joint(q_place_app, max(max(max_placed_z, st.target_top_z) + 0.03, z_go - 0.02))
+            self.line_td(p_up, st.place_xyz, place_tool_yaw)
             # Altura real de la punta al soltar (FK de las articulaciones medidas) respecto de donde debe
             # quedar la cara superior del cubo: es lo que cae el cubo + lo que cedió la copa al agarrarlo.
             tip_z = float((pp.lite6_fk(self.q()) @ np.array([0.0, 0.0, self.tcp, 1.0]))[2])
@@ -1031,20 +1216,21 @@ class AssemblyExecutorNode(Node):
             self.twin['parts'][st.name]['status'] = 'colocado'
             self.vacuum(False)
             time.sleep(0.3)
-            self.line_td(st.place_xyz, st.retreat_xyz, place_tool_yaw)
+            self.line_td(st.place_xyz, p_out, place_tool_yaw)
+            self.tall_near = []
             max_placed_z = max(max_placed_z, st.target_top_z)
             self.placed.append((float(st.target_xy[0]), float(st.target_xy[1]), float(st.piece_yaw),
                                 float(st.target_top_z)))
             if self.P('verify_place'):
                 e = self.verify_piece(st, cs.want_color(st.name, st.color, self.piece_colors), K, Dd,
-                                      max_placed_z + 0.03)
+                                      max(max_placed_z, self.table_z + loose) + 0.03)
                 if e:
                     e['suelta_mm'] = rel['medido_mm']
                     errors.append(e)
                     self.twin['errors'] = errors
                     self.twin_part(st.name, error=e)
 
-        self.move_joint(self.q_view, max_placed_z + 0.03)
+        self.move_joint(self.q_view, max(max_placed_z, self.table_z + self.loose_top(inv)) + 0.03)
         self.twin['active'] = None
         self.log(f'ensamble completado ({len(steps)}/{len(steps)} piezas)')
         if errors:

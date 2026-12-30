@@ -871,12 +871,21 @@ document.getElementById('btnScan').onclick = async () => {
   catch (e) { m.style.color = '#ef4444'; m.textContent = e.message; }
 };
 let scanShown = '';
+function stackText(c) {                                  // qué hay debajo de un cubo apilado (estimado)
+  if (!c.debajo) return c.nivel > 1 ? `<br>nivel ${c.nivel}` : '';
+  let t = `<br><b>nivel ${c.nivel}, encima de:</b>`;
+  for (let l = c.nivel - 1; l >= 1; l--) {
+    const s = c.debajo.filter(d => d.layers === l);
+    t += `<br>nivel ${l}: ` + (s.length ? s.map(d => `${d.color} (${(1000 * d.x).toFixed(0)}, ${(1000 * d.y).toFixed(0)}) mm`).join(', ') : 'no se ve');
+  }
+  return t;
+}
 function showScan(sc) {
   if (!sc) return;
   document.getElementById('scanBox').style.display = '';
   document.getElementById('scanInfo').textContent =
     `Barrido ${sc.stamp}: vista ${sc.n}/${sc.total} · contorno naranja = parte que cuenta; clic para ampliar`;
-  const key = sc.stamp + '/' + sc.n;
+  const key = sc.stamp + '/' + sc.n + (sc.pilas ? '/pilas' : '');
   if (key === scanShown) return;
   scanShown = key;
   const box = document.getElementById('scanImgs');
@@ -896,7 +905,7 @@ function showScan(sc) {
       <div style="font-size:11px;font-variant-numeric:tabular-nums"><span style="display:inline-block;width:10px;height:10px;border-radius:2px;border:1px solid var(--border);background:${rgbStr(c.rgb || ANY_RGB)}"></span> <b>${c.color || 'sin color'}</b>
       x ${(1000 * c.x).toFixed(1)} · y ${(1000 * c.y).toFixed(1)} mm · giro ${(c.yaw * 180 / Math.PI).toFixed(0)}°<br>
       <span style="color:${c.ok ? '#22c55e' : '#f59e0b'}">ajuste ${c.residual_px.toFixed(1)} px</span>
-      · alto calculado ${(1000 * c.height).toFixed(0)} mm</div>`;
+      · alto calculado ${(1000 * c.height).toFixed(0)} mm${stackText(c)}</div>`;
     cb.appendChild(d);
   }
 }
