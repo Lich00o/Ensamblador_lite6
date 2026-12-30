@@ -233,6 +233,8 @@ HTML = r"""<!doctype html>
         <button id="btnRun" class="primary" style="flex:1">▶ Iniciar armado</button>
         <button id="btnStop" style="flex:1;background:#7f1d1d;border-color:#dc2626;color:#fff">■ Detener</button>
       </div>
+      <div id="robotBox" class="err" style="display:none;margin-top:8px"></div>
+      <button id="btnRecover" style="width:100%;margin-top:8px">⟳ Recuperar robot (borra el error y habilita los motores)</button>
       <button id="btnScan" style="width:100%;margin-top:8px">🔍 Detectar mesa (solo barrido, no agarra)</button>
       <div id="scanBox" style="display:none;margin-top:8px">
         <div id="scanInfo" style="font-size:12px;color:var(--muted);margin-bottom:4px"></div>
@@ -788,6 +790,10 @@ async function pollLive() {
     document.getElementById('btnRun').disabled = !!tw.running;
     document.getElementById('btnStop').disabled = !tw.running;
     document.getElementById('btnScan').disabled = !!tw.running;
+    document.getElementById('btnRecover').disabled = !!tw.running;
+    const rb = document.getElementById('robotBox');
+    rb.style.display = tw.robot ? '' : 'none';
+    rb.textContent = tw.robot ? `⚠ ${tw.robot}. No se moverá hasta recuperarlo.` : '';
     showScan(tw.scan);
     showPieceColors(!!tw.running);
     document.getElementById('runSel').disabled = !!tw.running;
@@ -868,6 +874,13 @@ document.getElementById('btnScan').onclick = async () => {
   const body = { usd: sel.value };
   if (runOrigin) { body.origin_xy = runOrigin.xy; body.origin_yaw_deg = runOrigin.yaw; }
   try { m.style.color = '#22c55e'; m.textContent = await post('/api/survey', body); }
+  catch (e) { m.style.color = '#ef4444'; m.textContent = e.message; }
+};
+document.getElementById('btnRecover').onclick = async () => {
+  if (!confirm('Recuperar el robot REAL: borra el error y habilita los motores. El brazo puede moverse un poco al soltar los frenos.\n\n' +
+               '¿Parada de emergencia liberada, causa del error revisada y nadie dentro del área del robot?')) return;
+  const m = document.getElementById('runMsg');
+  try { m.style.color = '#22c55e'; m.textContent = await post('/api/recover'); }
   catch (e) { m.style.color = '#ef4444'; m.textContent = e.message; }
 };
 let scanShown = '';
@@ -1305,6 +1318,15 @@ class LiveBridge:
         r = self._call(self._cli_stop, Trigger.Request())
         return r.message
 
+    def recover_robot(self) -> str:
+        from std_srvs.srv import Trigger
+        if not hasattr(self, '_cli_recover'):
+            self._cli_recover = self.node.create_client(Trigger, '/assembly_executor/recover')
+        r = self._call(self._cli_recover, Trigger.Request())
+        if not r.success:
+            raise RuntimeError(r.message)
+        return r.message
+
     def robot_description(self):
         return self._desc
 
@@ -1370,6 +1392,8 @@ def make_handler(repo_root: str, default_usd: str | None = None, live: LiveBridg
                 elif u.path == '/api/survey':
                     msg = live.start_survey(str(body.get('usd', '')), body.get('origin_xy'),
                                             body.get('origin_yaw_deg'))
+                elif u.path == '/api/recover':
+                    msg = live.recover_robot()
                 elif u.path == '/api/stop':
                     msg = live.stop_assembly()
                 else:

@@ -59,6 +59,7 @@ from lite6_handeye import table_map
 from lite6_handeye.image_conv import image_to_numpy, to_bgr
 from lite6_handeye.link_clearance import Links
 from lite6_handeye.photo_recorder import PhotoRecorder
+from lite6_handeye.robot_health import problem
 
 J = [f'joint{i}' for i in range(1, 7)]
 SCAN_DIR = '/tmp/assembly_scan'      # fotos anotadas del último barrido (las sirve la web del gemelo)
@@ -199,6 +200,8 @@ class AssemblyExecutorNode(Node):
         from xarm_msgs.srv import VacuumGripperCtrl
         self.VacReq = VacuumGripperCtrl.Request
         self.vac = self.create_client(VacuumGripperCtrl, '/ufactory/set_vacuum_gripper', callback_group=cb)
+        from xarm_msgs.msg import RobotMsg
+        self.robot = None                     # último (estado, modo, error) del robot; None: el driver no lo publica
         self.pub_state = self.create_publisher(String, '~/state', 10)
         # Gemelo digital: estado completo en JSON (latched) para la web de monitoreo
         from rclpy.qos import DurabilityPolicy, QoSProfile
@@ -210,8 +213,10 @@ class AssemblyExecutorNode(Node):
                      'origin_yaw_deg': float(self.P('assembly_origin_yaw_deg')),
                      'release_gap_mm': 1000 * float(self.P('release_gap_m')),
                      'pick_area': {'r_m': self.r_lim, 'deg': self.deg_lim}, 'inventory': [], 'parts': {}, 'target': None,
-                     'errors': [], 'log': []}
+                     'errors': [], 'log': [], 'robot': None}
         self.busy = False
+        self.create_subscription(RobotMsg, '/ufactory/robot_states', self._on_robot, 10, callback_group=cb)
+        self.create_service(Trigger, '~/recover', self._on_recover, callback_group=cb)
         self.create_service(Trigger, '~/assemble', self._on_assemble, callback_group=cb)
         self.stop_req = False
         self.goal_handle = None
@@ -429,6 +434,17 @@ class AssemblyExecutorNode(Node):
             with self.lock:
                 self.q_cur = np.array([pos[j] for j in J], dtype=float)
 
+    def _on_robot(self, m):
+        self.robot = (m.state, m.mode, m.err)
+        p = problem(*self.robot)
+        if p != self.twin['robot']:
+            self.twin_pub(robot=p)
+
+    def check_robot(self, otherwise: str | None = None):
+        p = problem(*self.robot) if self.robot else None
+        if p or otherwise:
+            raise Abort(f'{p}. Pulsa «Recuperar robot»' if p else otherwise)
+
     def q(self) -> np.ndarray:
         with self.lock:
             if self.q_cur is None:
@@ -472,7 +488,7 @@ class AssemblyExecutorNode(Node):
             g.trajectory.points.append(pt)
         gh = self.wait(self.ac.send_goal_async(g), timeout=10.0)
         if not gh.accepted:
-            raise Abort('trayectoria rechazada por el controlador')
+            self.check_robot('el controlador de trayectorias está apagado. Pulsa «Recuperar robot»')
         self.goal_handle = gh
         try:
             r = self.wait(gh.get_result_async(), timeout=times[-1] + 15.0)
@@ -481,7 +497,7 @@ class AssemblyExecutorNode(Node):
         time.sleep(0.3)
         self.check_stop()
         if r.result.error_code != 0:
-            raise Abort(f'movimiento falló: {r.result.error_string}')
+            self.check_robot(f'movimiento falló: {r.result.error_string}')
 
     def move_joint(self, q_dst: np.ndarray, floor: float):
         q0 = self.q()
@@ -1059,6 +1075,62 @@ class AssemblyExecutorNode(Node):
         res.success, res.message = True, 'detección de la mesa iniciada'
         return res
 
+    def _on_recover(self, req, res):
+        """Borra el error, habilita los motores y enciende el controlador. No ordena ningún movimiento."""
+        if self.busy:
+            res.success, res.message = False, 'el robot está en uso'
+            return res
+        self.busy = True
+        threading.Thread(target=self._recover, daemon=True).start()
+        res.success, res.message = True, 'recuperando el robot (ver el registro)'
+        return res
+
+    def ask(self, srv, name, **kw):
+        cli = self.create_client(srv, name)
+        try:
+            if not cli.wait_for_service(timeout_sec=3.0):
+                raise Abort(f'sin servicio {name}')
+            return self.wait(cli.call_async(srv.Request(**kw)), timeout=8.0)
+        finally:
+            self.destroy_client(cli)
+
+    def _recover(self):
+        from controller_manager_msgs.srv import ListControllers, SwitchController
+        from xarm_msgs.srv import Call, SetInt16, SetInt16ById
+        jtc, cm = 'lite6_traj_controller', '/controller_manager/'
+        self.stop_req = False
+        self.twin_pub(running=True)
+        try:
+            self.log('recuperar robot: borro el error')
+            self.ask(Call, '/ufactory/clean_error')
+            time.sleep(1.5)
+            if self.robot is None:
+                raise Abort('el driver no publica el estado del robot')
+            if self.robot[2]:                 # la causa sigue: no habilitar los motores
+                raise Abort(f'{problem(*self.robot)}. El error vuelve al borrarlo: no habilito los motores')
+            for srv, name, kw in ((SetInt16ById, 'motion_enable', dict(id=8, data=1)), (SetInt16, 'set_mode', dict(data=1)),
+                                  (SetInt16, 'set_state', dict(data=0))):
+                self.check_stop()
+                r = self.ask(srv, '/ufactory/' + name, **kw)
+                if r.ret != 0:
+                    raise Abort(f'{name} falló (ret={r.ret})')
+            for _ in range(4):                # el driver apaga y enciende el controlador solo; a veces queda apagado
+                time.sleep(2.0)
+                self.check_stop()
+                self.check_robot()
+                if any(c.name == jtc and c.state == 'active' for c in self.ask(ListControllers, cm + 'list_controllers').controller):
+                    self.log('robot recuperado: sin error y controlador encendido')
+                    return
+                self.ask(SwitchController, cm + 'switch_controller', activate_controllers=[jtc], strictness=2)
+            raise Abort('el controlador de trayectorias no enciende: reinicia la app')
+        except Abort as e:
+            self.log(f'NO RECUPERADO: {e}')
+        except Exception as e:  # noqa: BLE001
+            self.log(f'NO RECUPERADO: {e!r}')
+        finally:
+            self.busy = False
+            self.twin_pub(running=False)
+
     def _on_stop(self, req, res):
         """Detiene el ensamble: cancela el movimiento en curso y aborta antes del siguiente paso.
         La ventosa queda como está (si lleva un cubo, no lo suelta en el aire)."""
@@ -1087,6 +1159,8 @@ class AssemblyExecutorNode(Node):
                          release_gap_mm=1000 * float(self.P('release_gap_m')))
         self.piece_colors = cs.parse_piece_colors(str(self.P('piece_colors')))   # puede cambiar entre armados
         try:
+            if not self.P('dry_run'):
+                self.check_robot()
             self._sequence()
         except (Abort, pp.PlanError) as e:
             self.log(f'ABORTADO: {e}')
