@@ -44,11 +44,46 @@ class PlaceStep:
     place_xyz: np.ndarray         # (3,) punto exacto de soltado de la ventosa (m)
     retreat_xyz: np.ndarray       # (3,) punto de retiro vertical tras soltar (m)
     size_xyz: np.ndarray          # (3,) dimensiones (dx, dy, dz) en m
+    fixed: bool = False           # ya está fija en la mesa: el robot la busca, no la mueve
+    insertion: object = None      # insertion.Insertion si esta pieza se encaja en la anterior
 
 
 def _rot_z(yaw: float) -> np.ndarray:
     c, s = np.cos(yaw), np.sin(yaw)
     return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=float)
+
+
+def _insertion_steps(asm, au, origin_xy, table_z, origin_yaw, clearance_m, reach_m, cup_d_m):
+    """Pasos de un ensamble de dos piezas que encajan en vertical (la de abajo, fija en la mesa); None si no es así."""
+    from lite6_handeye import insertion as ins
+    if len(asm.parts) != 2:
+        return None
+    (ka, a), (kb, b) = asm.parts.items()
+    try:
+        fit = ins.analyse(ka, au.part_triangles(asm, a), kb, au.part_triangles(asm, b))
+    except ValueError as e:
+        raise pp.PlanError(f'Ensamble no factible: {e}') from e
+    if fit is None:
+        return None
+    if min(fit.part.size[:2]) < cup_d_m:
+        raise pp.PlanError(f'{fit.part.name}: más angosta que la ventosa')
+    steps = []
+    for s, off, extra in ((fit.base, np.zeros(3), {'fixed': True}), (fit.part, fit.offset, {'insertion': fit})):
+        p = _rot_z(origin_yaw) @ off + [origin_xy[0], origin_xy[1], table_z]
+        if np.hypot(p[0], p[1]) > reach_m:
+            raise pp.PlanError(f'{s.name}: destino a {1000 * np.hypot(p[0], p[1]):.0f} mm de la base (alcance {1000 * reach_m:.0f} mm)')
+        top = float(p[2] + s.height)
+        up = top + (fit.depth if off.any() else 0.0) + 0.02
+        P = asm.parts[s.name]
+        steps.append(PlaceStep(name=P.name, path=P.path, color=P.color, target_xy=p[:2].copy(), target_top_z=top,
+                               piece_yaw=pp.wrap(origin_yaw), approach_xyz=np.array([p[0], p[1], up]),
+                               place_xyz=np.array([p[0], p[1], top]), retreat_xyz=np.array([p[0], p[1], up]),
+                               size_xyz=s.size.copy(), **extra))
+    warns = [f'{steps[0].name}: debe estar fija en la mesa; el robot solo encaja {steps[1].name} '
+             f'(entra {1000 * fit.depth:.0f} mm, juego {1000 * fit.clearance:.1f} mm por lado, {1000 * fit.capture:.1f} mm en la boca)']
+    if fit.capture < 0.001:
+        warns.append(f'{steps[1].name}: menos de 1 mm de juego en la boca; el robot erra 0.3-1.2 mm y puede no entrar')
+    return steps, warns
 
 
 def build_steps(
@@ -70,6 +105,9 @@ def build_steps(
     from lite6_handeye import assembly_usd as au
 
     asm = au.load(usd_path)
+    fitted = _insertion_steps(asm, au, origin_xy, table_z, origin_yaw, clearance_m, reach_m, cup_d_m)
+    if fitted is not None:
+        return fitted
     val_issues = au.validate(asm)
     if val_issues:
         raise pp.PlanError('USD inválido:\n  - ' + '\n  - '.join(val_issues))

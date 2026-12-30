@@ -95,6 +95,11 @@ def simulate_assembly(
             'status': 'pendiente',   # pendiente | en_curso | colocado
         })
 
+    for ps, pm, st in zip(part_state, parts_meta, steps):    # las piezas fijas ya están en su lugar
+        if st.fixed:
+            pm['init_center'] = pm['target_center']
+            ps.update(center=np.array(pm['target_center'], dtype=float), status='colocado')
+
     q_home = np.array([0.0, 0.25, 1.05, 0.0, 0.80, 0.0], dtype=float)
     q_cur = q_home.copy()
     frames = []
@@ -123,9 +128,11 @@ def simulate_assembly(
         })
 
     push_frame(q_cur, False, None, 'Listo en pose inicial')
-    max_placed_z = table_z
+    max_placed_z = max([table_z] + [st.target_top_z for st in steps if st.fixed])
 
     for idx, st in enumerate(steps):
+        if st.fixed:
+            continue
         part_state[idx]['status'] = 'en_curso'
         dz = float(st.size_xyz[2])
         p_center = part_state[idx]['center'].copy()

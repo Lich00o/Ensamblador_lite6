@@ -55,6 +55,7 @@ from lite6_handeye import cube_watch as cw
 from lite6_handeye import depth_measure as dm
 from lite6_handeye import pick_place as pp
 from lite6_handeye import piece_detector as det
+from lite6_handeye import part_vision as pv
 from lite6_handeye import table_map
 from lite6_handeye.image_conv import image_to_numpy, to_bgr
 from lite6_handeye.link_clearance import Links
@@ -130,6 +131,7 @@ class AssemblyExecutorNode(Node):
         d('camera_box_size', [0.0])
         d('check_links', False)               # exige la distancia mínima entre todas las piezas (link_clearance) en cada movimiento
         d('unstack', True)                    # si el cubo pedido está debajo de otro, apartar el de encima a un lugar libre
+        d('insert_tries', 8)                  # veces que vuelve a tomar y encajar una pieza que no entró
         d('record_dir', '')                   # carpeta donde guardar cada foto analizada sin dibujos (photo_recorder); vacío: no guarda
         d('obstacle_clearance_m', 0.012)      # holgura mín. cámara/ventosa - piezas ya colocadas al tomar/dejar
         # profundidad registrada a la imagen (ZED: /zed/zed_node/depth/depth_registered, 32FC1 en m). Si se da,
@@ -718,6 +720,173 @@ class AssemblyExecutorNode(Node):
             cv2.imwrite(dbg_path, dbg)         # a tamaño completo: la cuadrícula de 5 mm se ve al ampliar
         return found, hues
 
+    def find_parts(self, shapes, K, Dd, floor):
+        """Barre el área y busca cada pieza por su forma: ({nombre: mejor objeto}, los demás objetos)."""
+        self.plan_scan(K, Dd)
+        if not self.scan_views:
+            raise Abort('barrido del área: ninguna vista con IK')
+        os.makedirs(SCAN_DIR, exist_ok=True)
+        for old in os.listdir(SCAN_DIR):
+            os.remove(os.path.join(SCAN_DIR, old))
+        stamp, seen, joined = time.strftime('%H:%M:%S'), [], []
+        for i, (c, q_s, h, fp) in enumerate(self.scan_views):
+            self.check_stop()
+            self.move_joint(q_s, floor)
+            time.sleep(0.8)
+            bgr, dep, T = self.grab_bgr(), self.grab_depth_median(), pp.lite6_fk(self.q()) @ self.X
+            self.record('mesa', bgr, T, K, Dd, dep)
+            n = 0
+            both = [(seen, o) for o in pv.objects(dep, T, K, Dd, self.table_z)]
+            both += [(joined, o) for gap in (0.026, 0.036) for o in pv.objects(dep, T, K, Dd, self.table_z, join=gap)
+                     if any(pv.matches(o, s) for s in shapes)]
+            for into, o in both:
+                if not cs.points_in_poly([[o['x'], o['y']]], fp)[0] or np.hypot(o['x'], o['y']) > self.r_lim[1] + 0.03:
+                    continue
+                n += into is seen
+                o['rank'] = float(np.hypot(o['x'] - c[0], o['y'] - c[1]))
+                same = next((s for s in into if np.hypot(s['x'] - o['x'], s['y'] - o['y']) < (0.012 if into is seen else 0.025)), None)
+                if same is None:
+                    into.append(o)
+                elif o['rank'] < same['rank']:
+                    same.update(o)
+            cv2.imwrite(f'{SCAN_DIR}/vista_{i + 1}.jpg', bgr)
+            self.twin_pub(scan={'n': i + 1, 'total': len(self.scan_views), 'stamp': stamp, 'cubes': []})
+            self.log(f'barrido {i + 1}/{len(self.scan_views)}: {n} objeto(s)')
+        found = {}
+        for s in shapes:
+            ok = [o for o in joined if pv.matches(o, s)]
+            if len(ok) > 1:
+                raise Abort(f'hay {len(ok)} objetos con la forma de {s.name}: deja uno solo')
+            if ok:
+                found[s.name] = ok[0]
+        rest = [o for o in seen if not any(np.hypot(o['x'] - f['x'], o['y'] - f['y']) < 0.6 * f['a'] for f in found.values())]
+        for o in rest:
+            self.log(f'  otro objeto en ({1000 * o["x"]:.0f}, {1000 * o["y"]:.0f}) mm: '
+                     f'{1000 * o["a"]:.0f} x {1000 * o["b"]:.0f} x {1000 * o["height"]:.0f} mm')
+        return found, rest
+
+    def measure_part(self, shape, seed, heights, sym, K, Dd, floor, tag):
+        """Mide una pieza con la cámara estéreo: la altura a la que está y su posición salen de los puntos 3D; la
+        silueta afina el centro y el giro, y tiene que coincidir. `heights`: alturas de apoyo posibles según el USD.
+        None si no hay una medida confiable."""
+        name = shape.name.rsplit('/', 1)[-1]
+        # la ZED no mide a menos de ~0.3 m: la cámara queda a esa distancia de la cara de arriba
+        h = min(max(heights) + shape.height + 0.31, float(self.P('survey_view_m')))
+        q_v, ok = self.view_q_from(seed[:2], h, self.q())
+        if not ok:
+            raise Abort(f'sin IK para mirar {name}')
+        self.move_joint(q_v, floor)
+        time.sleep(0.8)
+        bgr, dep, T = self.grab_bgr(), self.grab_depth_median(), pp.lite6_fk(self.q()) @ self.X
+        s = pv.stereo(dep, shape, seed, heights, T, K, Dd, self.table_z, sym)
+        self.record('pieza', bgr, T, K, Dd, dep, nombre=shape.name, estereo=s)
+        if s is None:
+            self.log(f'  {name}: la estéreo no ve su cara de arriba')
+            return None
+        z0 = min(heights, key=lambda v: abs(v + shape.height - s['top']))
+        off = s['top'] - shape.height - z0
+        self.log(f'  {name}, estéreo: ({1000 * s["x"]:.1f}, {1000 * s["y"]:.1f}) mm, cara de arriba a {1000 * s["top"]:.1f} mm '
+                 f'(USD {1000 * (z0 + shape.height):.0f} mm), {s["points"]} puntos')
+        if abs(off) > 0.006:
+            self.log(f'  {name}: está {1000 * off:+.0f} mm fuera de la altura del USD')
+            return None
+        f = pv.measure(bgr, shape, (s['x'], s['y'], s['yaw']), self.table_z + z0, T, K, Dd, sym)
+        if f is None or f['contrast'] < cd.MIN_CONTRAST or f['residual_px'] > 6.0:
+            self.log(f'  {name}: no distingo bien su borde'
+                     + (f' (silueta {f["residual_px"]:.1f} px, contraste {f["contrast"]:.0f})' if f else ''))
+            return None
+        gap = np.hypot(f['x'] - s['x'], f['y'] - s['y'])
+        turn = abs((f['yaw'] - s['yaw'] + sym / 2) % sym - sym / 2)
+        if gap > 0.003 or turn > np.radians(12):
+            self.log(f'  {name}: la estéreo y la silueta difieren {1000 * gap:.1f} mm y {np.degrees(turn):.0f}°')
+            return None
+        f['z0'] -= self.table_z
+        self.log(f'  {name}, afinada: ({1000 * f["x"]:.1f}, {1000 * f["y"]:.1f}) mm, giro {np.degrees(f["yaw"]):.1f}°, '
+                 f'apoyada a {1000 * f["z0"]:.0f} mm, silueta {f["residual_px"]:.1f} px')
+        os.makedirs(SCAN_DIR, exist_ok=True)
+        img = f'cubo_{tag}.jpg'
+        cv2.imwrite(f'{SCAN_DIR}/{img}', pv.draw(bgr, shape, {**f, 'z0': f['z0'] + self.table_z}, T, K, Dd))
+        sc = self.twin.get('scan') or {'n': 0, 'total': 0, 'cubes': []}
+        self.twin_pub(scan={**sc, 'stamp': time.strftime('%H:%M:%S'), 'cubes': sc['cubes'] + [
+            {'img': img, 'color': name, 'x': f['x'], 'y': f['y'], 'yaw': f['yaw'], 'ok': f['residual_px'] < 3,
+             'residual_px': f['residual_px'], 'height': f['z0'] + shape.height}]})
+        return f
+
+    def insert(self, steps, K, Dd):
+        """Encaja una pieza en otra fija. No hay sensor de fuerza, así que no empuja: apoya la pieza en la boca, la
+        suelta para que caiga por su peso y mira si entró. Si quedó arriba, la vuelve a tomar y corrige lo medido."""
+        sb, sp = steps
+        fit = sp.insertion
+        press, H = float(self.P('press_m')), fit.part.height
+        floor = self.table_z + H + 0.03
+        found, rest = self.find_parts([fit.base, fit.part], K, Dd, floor)
+        miss = [s.name for s, shp in ((sb, fit.base), (sp, fit.part)) if shp.name not in found]
+        if miss:
+            raise Abort(f'no encuentro {" ni ".join(miss)} en la mesa')
+        seeds = {shp.name: pv.orient(found[shp.name], shp, fit.symmetry) for shp in (fit.base, fit.part)}
+        b = self.measure_part(fit.base, seeds[fit.base.name], [0.0], fit.symmetry, K, Dd, floor, 'base')
+        p = self.measure_part(fit.part, seeds[fit.part.name], [0.0], fit.symmetry, K, Dd, floor, 'pieza')
+        if b is None or p is None:
+            raise Abort('sin una medida confiable no intento encajar')
+        c, s = np.cos(b['yaw']), np.sin(b['yaw'])
+        goal = np.array([b['x'] + c * fit.offset[0] - s * fit.offset[1], b['y'] + s * fit.offset[0] + c * fit.offset[1]])
+        self.log(f'  distancias: {sp.name} debe moverse ({1000 * (goal[0] - p["x"]):+.1f}, {1000 * (goal[1] - p["y"]):+.1f}) mm; '
+                 f'según el USD toca la boca a {1000 * fit.z_on:.0f} mm de la mesa y baja {1000 * fit.depth:.0f} mm hasta quedar a {1000 * fit.z_in:.0f} mm')
+        self.twin_part(sb.name, status='colocado')
+        self.twin_pub(origin_xy=[b['x'], b['y']], origin_yaw_deg=float(np.degrees(b['yaw'])))
+        if self.P('survey_only') or self.survey_mode:
+            self.move_joint(self.q_view, floor)
+            self.log('detección de la mesa lista: no se agarró nada')
+            return
+        # con la pieza colgando, su cara de abajo pasa a 2 cm de lo más alto que haya en la mesa
+        z_go = self.table_z + max([fit.base.height] + [o['height'] for o in rest]) + 0.02 + H
+        tall = [(o['x'], o['y'], o['yaw'], self.table_z + o['height']) for o in rest]
+        self.twin.update(step=2, active=sp.name)
+        fix, fix_yaw, tries = np.zeros(2), 0.0, int(self.P('insert_tries'))
+        for k in range(tries):
+            self.check_stop()
+            top = self.table_z + p['z0'] + H
+            self.twin_part(sp.name, status='en_curso', pick_xy=[p['x'], p['y']], pick_yaw=p['yaw'])
+            tool = self.grab(p['x'], p['y'], top, max(z_go, top + 0.02), tall, sp.name)
+            to = goal + fix
+            mouth = np.array([*to, self.table_z + fit.z_on + H - press])
+            up = np.array([*to, max(z_go, mouth[2] + 0.03)])
+            y0 = pp.place_yaw(p['yaw'], tool, b['yaw'] + fix_yaw, float(np.arctan2(to[1], to[0])), fit.symmetry)
+            self.tall_near = tall
+            tool = self.best_tool_yaw([y0 + j * fit.symmetry for j in range(int(round(2 * np.pi / fit.symmetry)))],
+                                      [up, mouth], self.q())
+            self.log(f'intento {k + 1}/{tries}: apoyo {sp.name} en la boca y la suelto'
+                     + (f' (corrección {1000 * fix[0]:+.1f}, {1000 * fix[1]:+.1f} mm, {np.degrees(fix_yaw):+.1f}°)' if k else ''))
+            self.move_joint(pp.solve(up, tool, self.q(), self.tcp), up[2] - 0.02)
+            self.line_td(up, mouth, tool)
+            self.twin['carried'] = None
+            self.vacuum(False)
+            time.sleep(0.8)
+            self.line_td(mouth, up, tool)
+            self.tall_near = []
+            p = self.measure_part(fit.part, (*goal, b['yaw']), [fit.z_in, fit.z_on], fit.symmetry, K, Dd,
+                                  self.table_z + fit.z_on + H + 0.02, f'intento_{k + 1}')
+            if p is None:
+                raise Abort(f'no sé cómo quedó {sp.name}: revísala antes de seguir')
+            d = goal - [p['x'], p['y']]
+            dyaw = pp.wrap(4 * (b['yaw'] - p['yaw'])) / 4 if fit.symmetry < 2 else pp.wrap(b['yaw'] - p['yaw'])
+            if p['z0'] < (fit.z_in + fit.z_on) / 2:
+                self.twin_part(sp.name, status='colocado')
+                self.twin['active'] = None
+                self.move_joint(self.q_view, self.table_z + fit.z_on + H + 0.02)
+                self.log(f'ensamble completado: {sp.name} entró en el intento {k + 1}')
+                return
+            self.log(f'  no entró: quedó encima, a ({-1000 * d[0]:+.1f}, {-1000 * d[1]:+.1f}) mm y {-np.degrees(dyaw):+.1f}° del centro')
+            if np.hypot(*d) > 0.006 or abs(dyaw) > np.radians(8):
+                raise Abort(f'{sp.name} quedó demasiado corrida para volver a tomarla: acomódala a mano')
+            # se corrige con la mitad del error (el resto es ruido); si ya está centrada, se prueba alrededor
+            fix, fix_yaw = np.clip(fix + 0.5 * d, -0.003, 0.003), float(np.clip(fix_yaw + 0.5 * dyaw, -0.05, 0.05))
+            if np.hypot(*d) < 0.0004:
+                a = 2.4 * k
+                fix = np.clip(fix + 0.0003 * np.array([np.cos(a), np.sin(a)]), -0.003, 0.003)
+        self.move_joint(self.q_view, self.table_z + fit.z_on + H + 0.02)
+        raise Abort(f'{sp.name} no entró en {tries} intentos: quedó apoyada sobre {sb.name}')
+
     def check_assembly_zone_free(self, steps, K, Dd, floor):
         """Antes de empezar: mira la zona de ensamble y aborta si ya hay cubos (p. ej. el ensamble anterior)."""
         txy = np.array([s.target_xy for s in steps])
@@ -1215,6 +1384,10 @@ class AssemblyExecutorNode(Node):
         K, Dd = np.array(self.info.k).reshape(3, 3), np.array(self.info.d)
         clear = float(self.P('clearance_m'))
         self.tall_near, self.uncover = [], None
+        if steps[-1].insertion is not None:
+            self.placed = []
+            self.insert(steps, K, Dd)
+            return
         max_placed_z = self.table_z
         self.placed = []                  # (x, y, giro, cara superior) de las piezas ya colocadas: obstáculos
         inv = None
